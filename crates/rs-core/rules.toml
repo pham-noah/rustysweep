@@ -1,0 +1,153 @@
+# The rule table: caches that a folder layout does not reveal.
+# A rule's path uses %LOCALAPPDATA%, %APPDATA%, %USERPROFILE% or %SYSTEMDRIVE%; a path in Documents,
+# Desktop, Windows or Program Files is refused when the table loads.
+
+# ---------------------------------------------------------------- graphics ----
+
+[[rule]]
+id = "nvidia-dx"
+group = "graphics"
+title = "NVIDIA DXCache"
+path = '%LOCALAPPDATA%\NVIDIA\DXCache'
+
+[[rule]]
+id = "nvidia-gl"
+group = "graphics"
+title = "NVIDIA GLCache"
+path = '%LOCALAPPDATA%\NVIDIA\GLCache'
+
+[[rule]]
+id = "amd-dx"
+group = "graphics"
+title = "AMD DxCache"
+path = '%LOCALAPPDATA%\AMD\DxCache'
+
+[[rule]]
+id = "amd-dxc"
+group = "graphics"
+title = "AMD DxcCache"
+path = '%LOCALAPPDATA%\AMD\DxcCache'
+
+[[rule]]
+id = "intel-shaders"
+group = "graphics"
+title = "Intel ShaderCache"
+path = '%LOCALAPPDATA%\Intel\ShaderCache'
+
+[[rule]]
+id = "directx-shaders"
+group = "graphics"
+title = "DirectX shader cache"
+path = '%LOCALAPPDATA%\D3DSCache'
+
+# ----------------------------------------------------------------- windows ----
+
+[[rule]]
+id = "temp"
+group = "windows"
+title = "Temporary files"
+path = '%LOCALAPPDATA%\Temp'
+
+[[rule]]
+id = "crash-dumps"
+group = "windows"
+title = "Crash dumps"
+path = '%LOCALAPPDATA%\CrashDumps'
+
+[[rule]]
+id = "wer-queue"
+group = "windows"
+title = "Windows Error Reporting queue"
+path = '%LOCALAPPDATA%\Microsoft\Windows\WER\ReportQueue'
+
+[[rule]]
+id = "inet-cache"
+group = "windows"
+title = "Windows internet cache"
+path = '%LOCALAPPDATA%\Microsoft\Windows\INetCache'
+
+# ------------------------------------------------------------- development ----
+
+[[rule]]
+id = "uv-cache"
+group = "dev"
+title = "uv cache"
+path = '%LOCALAPPDATA%\uv\cache'
+checked = false
+
+[[rule]]
+id = "npm-cache"
+group = "dev"
+title = "npm cache"
+path = '%LOCALAPPDATA%\npm-cache'
+checked = false
+
+[[rule]]
+id = "npm-cache-roaming"
+group = "dev"
+title = "npm cache (roaming)"
+path = '%APPDATA%\npm-cache'
+checked = false
+
+[[rule]]
+id = "pip-cache"
+group = "dev"
+title = "pip cache"
+path = '%LOCALAPPDATA%\pip\Cache'
+checked = false
+
+[[rule]]
+id = "cargo-registry-cache"
+group = "dev"
+title = "cargo registry cache"
+path = '%USERPROFILE%\.cargo\registry\cache'
+checked = false
+
+[[rule]]
+id = "gradle-caches"
+group = "dev"
+title = "Gradle caches"
+path = '%USERPROFILE%\.gradle\caches'
+checked = false
+
+[[rule]]
+id = "go-build"
+group = "dev"
+title = "Go build cache"
+path = '%LOCALAPPDATA%\go-build'
+checked = false
+
+[[rule]]
+id = "nuget-http"
+group = "dev"
+title = "NuGet HTTP cache"
+path = '%LOCALAPPDATA%\NuGet\v3-cache'
+checked = false
+
+[[rule]]
+id = "yarn-cache"
+group = "dev"
+title = "Yarn cache"
+path = '%LOCALAPPDATA%\Yarn\Cache'
+checked = false
+
+[[rule]]
+id = "pnpm-store"
+group = "dev"
+title = "pnpm store"
+path = '%LOCALAPPDATA%\pnpm\store'
+checked = false
+
+[[rule]]
+id = "electron-cache"
+group = "dev"
+title = "Electron download cache"
+path = '%LOCALAPPDATA%\electron\Cache'
+checked = false
+
+[[rule]]
+id = "electron-builder-cache"
+group = "dev"
+title = "electron-builder cache"
+path = '%LOCALAPPDATA%\electron-builder\Cache'
+checked = false

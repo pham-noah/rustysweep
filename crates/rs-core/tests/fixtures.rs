@@ -1,0 +1,463 @@
+//! Fixture trees in temp folders: discovery, sizing, cleaning and the rules that keep the user's
+//! own files out of it. Nothing here touches a real profile.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rs_core::clean;
+use rs_core::discover::{self, Item};
+use rs_core::log::Log;
+use rs_core::rules;
+use rs_core::scan::{self, NeverOpen, OpenProbe};
+use rs_core::{safety, Group, Roots};
+
+const BUDGET: Duration = Duration::from_secs(30);
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Fixture {
+        let root = std::env::temp_dir().join(format!("rustysweep-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        Fixture { root }
+    }
+
+    fn roots(&self) -> Roots {
+        Roots {
+            local_app_data: self.root.join("LocalAppData"),
+            app_data: self.root.join("Roaming"),
+            user_profile: self.root.join("Profile"),
+            system_drive: self.root.join("C"),
+            one_drive: None,
+            drives: Vec::new(),
+        }
+    }
+
+    fn put(&self, rel: &str, bytes: &[u8]) -> PathBuf {
+        let p = self.root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        make_writable(&self.root);
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn make_writable(dir: &Path) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(md) = fs::symlink_metadata(&p) else { continue };
+        if md.is_dir() {
+            if !rs_core::platform::is_reparse(&p) {
+                make_writable(&p);
+            }
+        } else {
+            let mut perm = md.permissions();
+            if perm.readonly() {
+                perm.set_readonly(false);
+                let _ = fs::set_permissions(&p, perm);
+            }
+        }
+    }
+}
+
+/// A probe that says a file is open when its path is in the list.
+struct OpenList(Vec<PathBuf>);
+
+impl OpenProbe for OpenList {
+    fn is_open(&self, file: &Path) -> bool {
+        self.0.iter().any(|p| safety::norm(p) == safety::norm(file))
+    }
+}
+
+const BRAVE: &str = "LocalAppData/BraveSoftware/Brave-Browser/User Data";
+
+fn brave_fixture(f: &Fixture) {
+    f.put(&format!("{BRAVE}/Local State"), b"local-state");
+    f.put(&format!("{BRAVE}/Default/Preferences"), b"prefs");
+    f.put(&format!("{BRAVE}/Default/Cache/Cache_Data/a"), &[1u8; 100]);
+    f.put(&format!("{BRAVE}/Default/Code Cache/js/b"), &[2u8; 200]);
+    f.put(&format!("{BRAVE}/Default/Login Data"), b"secret-password-db");
+    f.put(&format!("{BRAVE}/Default/Cookies"), b"cookie-jar");
+    f.put(&format!("{BRAVE}/Default/History"), b"history-db");
+    f.put(&format!("{BRAVE}/Profile 1/Preferences"), b"prefs-2");
+    f.put(&format!("{BRAVE}/Profile 1/GPUCache/data_0"), &[3u8; 40]);
+    f.put(&format!("{BRAVE}/Profile 1/IndexedDB/leveldb/1"), b"indexed");
+    f.put(&format!("{BRAVE}/Profile 1/Local Storage/leveldb/2"), b"local-storage");
+    f.put(&format!("{BRAVE}/Profile 1/Service Worker/CacheStorage/3"), b"cache-storage");
+    f.put(&format!("{BRAVE}/Profile 1/Service Worker/ScriptCache/4"), &[4u8; 7]);
+}
+
+fn find<'a>(items: &'a [Item], prefix: &str) -> &'a Item {
+    items.iter().find(|i| i.id.starts_with(prefix)).unwrap_or_else(|| panic!("no item starting with {prefix}; have {:?}", items.iter().map(|i| &i.id).collect::<Vec<_>>()))
+}
+
+#[test]
+fn a_chromium_browser_is_found_by_its_layout_and_only_its_cache_folders_are_targets() {
+    let f = Fixture::new("chromium");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let brave = find(&items, "chromium:");
+    assert_eq!(brave.title, "Brave");
+    assert_eq!(brave.group, Group::Browsers);
+    assert!(brave.checked);
+    let dirs: Vec<String> = brave.dirs.iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(dirs.len(), 4, "two cache folders in Default, GPUCache and ScriptCache in Profile 1: {dirs:?}");
+    for d in &brave.dirs {
+        let leaf = d.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(safety::CACHE_LEAVES.contains(&leaf.as_str()), "{leaf} is not a cache folder");
+    }
+    let report = scan::scan(items.clone(), BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == brave.id).unwrap();
+    assert_eq!(found.bytes, 100 + 200 + 40 + 7);
+    assert_eq!(found.files, 4);
+    assert!(found.running.is_none());
+}
+
+#[test]
+fn an_electron_app_keeps_its_caches_beside_preferences_and_is_found_too() {
+    let f = Fixture::new("electron");
+    f.put("Roaming/discord/Local State", b"ls");
+    f.put("Roaming/discord/Preferences", b"p");
+    f.put("Roaming/discord/Cache/data_0", &[1u8; 50]);
+    f.put("Roaming/discord/Code Cache/js/x", &[2u8; 60]);
+    f.put("Roaming/discord/GPUCache/x", &[3u8; 10]);
+    f.put("Roaming/discord/settings.json", b"{}");
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let discord = find(&items, "chromium:").clone();
+    assert_eq!(discord.title, "Discord");
+    assert_eq!(discord.group, Group::Apps);
+    assert_eq!(discord.dirs.len(), 3);
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == discord.id).unwrap();
+    assert_eq!(found.bytes, 120);
+}
+
+#[test]
+fn a_webview2_folder_is_found_and_only_its_caches_are_targets() {
+    let f = Fixture::new("webview");
+    let eb = "LocalAppData/com.example.app/EBWebView";
+    f.put(&format!("{eb}/Local State"), b"ls");
+    f.put(&format!("{eb}/Default/Cache/data_0"), &[1u8; 30]);
+    f.put(&format!("{eb}/Default/Preferences"), b"p");
+    f.put(&format!("{eb}/Default/Local Storage/x"), b"ls");
+    f.put(&format!("{eb}/GPUPersistentCache/x"), &[2u8; 20]);
+    f.put(&format!("{eb}/GrShaderCache/y"), &[3u8; 5]);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    assert!(!items.iter().any(|i| i.id.starts_with("chromium:")), "an EBWebView folder is found once, by webview2: {:?}", items.iter().map(|i| &i.id).collect::<Vec<_>>());
+    let wv = find(&items, "webview2:").clone();
+    assert_eq!(wv.title, "com.example.app (WebView2)");
+    assert_eq!(wv.group, Group::Apps);
+    assert!(wv.dirs.iter().all(|d| !d.ends_with("Local Storage")));
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == wv.id).unwrap();
+    assert_eq!(found.bytes, 55);
+}
+
+#[test]
+fn firefox_profiles_are_found_and_a_held_parent_lock_means_it_is_running() {
+    let f = Fixture::new("firefox");
+    let prof_local = "LocalAppData/Mozilla/Firefox/Profiles/abc123.default-release";
+    f.put(&format!("{prof_local}/cache2/entries/1"), &[1u8; 70]);
+    f.put(&format!("{prof_local}/startupCache/2"), &[2u8; 8]);
+    f.put(&format!("{prof_local}/prefs.js"), b"user_pref()");
+    let lock = f.put("Roaming/Mozilla/Firefox/Profiles/abc123.default-release/parent.lock", b"");
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let ff = find(&items, "firefox:");
+    assert_eq!(ff.group, Group::Browsers);
+    assert!(ff.title.contains("abc123.default-release"));
+
+    // a closed profile: the lock is there but nothing holds it
+    let report = scan::scan(items.clone(), BUDGET, Arc::new(NeverOpen));
+    assert!(report.found.iter().find(|x| x.item.id == ff.id).unwrap().running.is_none());
+
+    // running: the lock is held
+    let report = scan::scan(items.clone(), BUDGET, Arc::new(OpenList(vec![lock])));
+    let running = report.found.iter().find(|x| x.item.id == ff.id).unwrap();
+    assert_eq!(running.running, Some("its lock file is held open"));
+
+    // cleaning refuses the running item whole and touches nothing
+    let roots = f.roots();
+    let out = clean::clean(running, &roots, None);
+    assert!(out.refused.is_some());
+    assert_eq!(out.removed_files, 0);
+    assert!(f.path(&format!("{prof_local}/cache2/entries/1")).is_file());
+}
+
+#[test]
+fn the_rule_table_parses_and_refuses_a_protected_path_or_an_unknown_variable() {
+    let f = Fixture::new("rules");
+    let roots = f.roots();
+
+    let good = r#"
+[[rule]]
+id = "example"
+group = "dev"
+title = "Example cache"
+path = '%LOCALAPPDATA%\Example\Cache'
+checked = false
+"#;
+    let parsed = rules::parse(good, &roots).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert!(!parsed[0].checked);
+
+    let protected = r#"
+[[rule]]
+id = "documents"
+group = "windows"
+title = "Documents"
+path = '%USERPROFILE%\Documents\Notes'
+"#;
+    let err = rules::parse(protected, &roots).unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+
+    let unknown = r#"
+[[rule]]
+id = "x"
+group = "dev"
+title = "X"
+path = '%WHAT%\Cache'
+"#;
+    assert!(rules::parse(unknown, &roots).is_err());
+
+    let bad_group = r#"
+[[rule]]
+id = "x"
+group = "recycle"
+title = "X"
+path = '%LOCALAPPDATA%\X\Cache'
+"#;
+    assert!(rules::parse(bad_group, &roots).is_err());
+
+    // the embedded table is valid for a normal set of roots
+    let table = rules::embedded(&roots).unwrap();
+    assert!(table.len() >= 15);
+    assert!(table.iter().any(|r| r.id == "temp" && r.checked));
+    assert!(table.iter().any(|r| r.id == "uv-cache" && !r.checked));
+}
+
+#[test]
+fn a_rule_path_is_found_only_when_it_exists_and_cleans_like_any_other_target() {
+    let f = Fixture::new("rule");
+    f.put("LocalAppData/Example/Cache/a", &[1u8; 25]);
+    let roots = f.roots();
+    let table = rules::parse(
+        "[[rule]]\nid = \"example\"\ngroup = \"dev\"\ntitle = \"Example cache\"\npath = '%LOCALAPPDATA%\\Example\\Cache'\nchecked = false\n",
+        &roots,
+    )
+    .unwrap();
+    let items = discover::discover(&roots, &table);
+    let rule = find(&items, "rule:example");
+    assert_eq!(rule.group, Group::Dev);
+    assert!(!rule.checked);
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
+    assert_eq!(found.bytes, 25);
+    let out = clean::clean(found, &roots, None);
+    assert!(out.refused.is_none(), "{:?}", out.refused);
+    assert_eq!(out.freed, 25);
+    assert!(f.path("LocalAppData/Example/Cache").is_dir(), "the cache folder itself stays");
+}
+
+#[test]
+fn a_full_clean_removes_every_cache_file_and_leaves_sensitive_files_byte_identical() {
+    let f = Fixture::new("never-touch");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let brave_item = find(&items, "chromium:").clone();
+    let report = scan::scan(items.clone(), BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == brave_item.id).unwrap();
+
+    let log_path = f.path("logs/clean.log");
+    let mut log = Log::open(&log_path).unwrap();
+    let out = clean::clean(found, &roots, Some(&mut log));
+    drop(log);
+
+    assert!(out.refused.is_none(), "{:?}", out.refused);
+    assert_eq!(out.freed, 347);
+    assert_eq!(out.removed_files, 4);
+
+    // the cache folders exist and are empty
+    for d in &brave_item.dirs {
+        assert!(d.is_dir(), "{} should stay", d.display());
+        assert_eq!(fs::read_dir(d).unwrap().count(), 0, "{} should be empty", d.display());
+    }
+    // the sensitive files are exactly as they were
+    assert_eq!(fs::read(f.path(&format!("{BRAVE}/Default/Login Data"))).unwrap(), b"secret-password-db");
+    assert_eq!(fs::read(f.path(&format!("{BRAVE}/Default/Cookies"))).unwrap(), b"cookie-jar");
+    assert_eq!(fs::read(f.path(&format!("{BRAVE}/Default/History"))).unwrap(), b"history-db");
+    assert_eq!(fs::read(f.path(&format!("{BRAVE}/Default/Preferences"))).unwrap(), b"prefs");
+    assert_eq!(fs::read(f.path(&format!("{BRAVE}/Local State"))).unwrap(), b"local-state");
+    assert_eq!(fs::read(f.path(&format!("{BRAVE}/Profile 1/IndexedDB/leveldb/1"))).unwrap(), b"indexed");
+    assert_eq!(fs::read(f.path(&format!("{BRAVE}/Profile 1/Local Storage/leveldb/2"))).unwrap(), b"local-storage");
+    assert_eq!(fs::read(f.path(&format!("{BRAVE}/Profile 1/Service Worker/CacheStorage/3"))).unwrap(), b"cache-storage");
+
+    // the log names every deleted file
+    let text = fs::read_to_string(&log_path).unwrap();
+    assert_eq!(text.lines().filter(|l| l.contains("\tdeleted\t")).count(), 4);
+    assert!(text.contains("a"));
+}
+
+#[test]
+fn a_file_open_without_sharing_stops_only_itself_and_is_reported() {
+    if !cfg!(windows) {
+        return;
+    }
+    let f = Fixture::new("locked");
+    let locked = f.put("LocalAppData/Example/Cache/locked.bin", &[9u8; 10]);
+    f.put("LocalAppData/Example/Cache/free.bin", &[1u8; 5]);
+    let roots = f.roots();
+    let table = rules::parse(
+        "[[rule]]\nid = \"example\"\ngroup = \"dev\"\ntitle = \"Example cache\"\npath = '%LOCALAPPDATA%\\Example\\Cache'\nchecked = true\n",
+        &roots,
+    )
+    .unwrap();
+    let items = discover::discover(&roots, &table);
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+
+    let handle = hold_exclusive(&locked);
+    let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
+    let out = clean::clean(found, &roots, None);
+    release(handle);
+
+    assert_eq!(out.freed, 5, "only the free file counts as freed");
+    assert!(locked.is_file(), "the held file stays");
+    assert!(!f.path("LocalAppData/Example/Cache/free.bin").exists());
+    assert!(out.skipped.iter().any(|s| safety::norm(&s.path) == safety::norm(&locked)), "{:?}", out.skipped);
+}
+
+/// Opens `path` with no sharing allowed, so a delete from this process fails while the handle lives.
+#[cfg(windows)]
+fn hold_exclusive(path: &Path) -> windows_sys::Win32::Foundation::HANDLE {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING};
+    let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain(std::iter::once(0)).collect();
+    let h = unsafe { CreateFileW(wide.as_ptr(), GENERIC_READ, 0, std::ptr::null(), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut()) };
+    assert_ne!(h, INVALID_HANDLE_VALUE, "could not open {} exclusively", path.display());
+    h
+}
+
+#[cfg(windows)]
+fn release(h: windows_sys::Win32::Foundation::HANDLE) {
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+}
+
+#[test]
+fn a_junction_inside_a_cache_folder_is_not_followed() {
+    if !cfg!(windows) {
+        return;
+    }
+    let f = Fixture::new("junction");
+    f.put("LocalAppData/Example/Cache/gone.bin", &[1u8; 5]);
+    let outside = f.path("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("keep.bin"), b"keep me").unwrap();
+    let link = f.path("LocalAppData/Example/Cache/link");
+    let ok = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&outside).output();
+    let made = ok.map(|o| o.status.success()).unwrap_or(false);
+    if !made {
+        eprintln!("mklink /J not available here; junction test skipped");
+        return;
+    }
+
+    let roots = f.roots();
+    let table = rules::parse(
+        "[[rule]]\nid = \"example\"\ngroup = \"dev\"\ntitle = \"Example cache\"\npath = '%LOCALAPPDATA%\\Example\\Cache'\nchecked = true\n",
+        &roots,
+    )
+    .unwrap();
+    let items = discover::discover(&roots, &table);
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
+    let out = clean::clean(found, &roots, None);
+
+    assert!(outside.join("keep.bin").is_file(), "nothing behind the link is touched");
+    assert!(link.exists(), "the link itself is left alone");
+    assert!(out.skipped.iter().any(|s| s.why.contains("link")), "{:?}", out.skipped);
+    assert!(!f.path("LocalAppData/Example/Cache/gone.bin").exists());
+}
+
+#[test]
+fn protected_folders_are_refused_before_anything_is_deleted() {
+    let f = Fixture::new("safety");
+    let roots = f.roots();
+    assert!(safety::is_protected(&roots.user_profile.join("Documents/notes.txt"), &roots));
+    assert!(safety::is_protected(&roots.user_profile.join("Desktop"), &roots));
+    assert!(safety::is_protected(&roots.user_profile.join("Downloads"), &roots));
+    assert!(safety::is_protected(&roots.system_drive.join("Windows/System32"), &roots));
+    assert!(safety::is_protected(&roots.system_drive.join("Program Files/App"), &roots));
+    assert!(safety::is_protected(&roots.local_app_data, &roots));
+    assert!(!safety::is_protected(&roots.local_app_data.join("BraveSoftware/Brave-Browser/User Data/Default/Cache"), &roots));
+
+    // a layout target must be a cache leaf
+    assert!(safety::check_layout_target(&roots.local_app_data.join("Brave/Default/Login Data"), &roots).is_err());
+    // a rule target must not be a forbidden leaf
+    assert!(safety::check_rule_target(&roots.user_profile.join("Documents"), &roots).is_err());
+    assert!(safety::check_rule_target(&roots.local_app_data.join("Example/Cache"), &roots).is_ok());
+
+    // a hand-built Found whose target is protected refuses, and the file stays
+    let victim = f.put("Profile/Documents/note.txt", b"my notes");
+    let item = Item {
+        id: "rule:evil".into(),
+        title: "Evil".into(),
+        group: Group::Dev,
+        dirs: vec![f.path("Profile/Documents")],
+        checked: true,
+        markers: Vec::new(),
+    };
+    let found = scan::Found { dirs: Vec::new(), bytes: 0, files: 0, running: None, item };
+    let out = clean::clean(&found, &roots, None);
+    assert!(out.refused.is_some());
+    assert_eq!(out.removed_files, 0);
+    assert_eq!(fs::read(&victim).unwrap(), b"my notes");
+}
+
+#[test]
+fn a_rule_cache_is_not_marked_running_when_one_of_its_files_is_open() {
+    let f = Fixture::new("rule-open");
+    let held = f.put("LocalAppData/Example/Cache/busy.tmp", &[1u8; 10]);
+    f.put("LocalAppData/Example/Cache/idle.tmp", &[2u8; 10]);
+    let roots = f.roots();
+    let table = rules::parse(
+        "[[rule]]\nid = \"example\"\ngroup = \"windows\"\ntitle = \"Example temp\"\npath = '%LOCALAPPDATA%\\Example\\Cache'\nchecked = true\n",
+        &roots,
+    )
+    .unwrap();
+    let items = discover::discover(&roots, &table);
+    let report = scan::scan(items, BUDGET, Arc::new(OpenList(vec![held])));
+    let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
+    assert!(found.running.is_none(), "a rule is not one program: {:?}", found.running);
+}
+
+#[test]
+fn a_zero_budget_scan_stops_and_says_it_is_partial() {
+    let f = Fixture::new("budget");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    assert!(!items.is_empty());
+    let report = scan::scan(items, Duration::ZERO, Arc::new(NeverOpen));
+    assert!(report.partial);
+    assert!(report.found.is_empty());
+}

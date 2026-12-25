@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = [".", "crates/rs-core"]
+default-members = [".", "crates/rs-core"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[package]
+name = "rustysweep"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "RustySweep, the disk cleaner add-on of rustyfiles"
+
+[[bin]]
+name = "rustysweep"
+path = "src/main.rs"
+
+[dependencies]
+rs-core = { path = "crates/rs-core" }
+serde_json.workspace = true
