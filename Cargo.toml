@@ -34,9 +34,36 @@ serde_json.workspace = true
 gpui-kit = "=1.0.0"
 rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
 raw-window-handle = "0.6"
+# engine diagnostics: rf-glass logs per-window stats when RUSTYFILES_GLASS_STATS=1
+log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Registry", "Win32_Storage_FileSystem"] }
+
+[patch.crates-io]
+# gelenmedya's GPUI fork, the one rustyfiles and its add-ons are built on: the live glass engine
+# attaches a composition target to the window, which upstream gpui's swap chain already composes
+# (DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED). Same rev as rustyfiles main.
+gpui = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_derive_refineable = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui-macros = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_apple = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_ios = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_linux = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_macos = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_web = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_platform_windows = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_renderer_d3d11 = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_renderer_metal = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_renderer_wgpu = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_scheduler = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_shared_string = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_util = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_http_client = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_refineable = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui_sum_tree = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
+gpui-component = { git = "https://github.com/gelenmedya/rf-gpui", rev = "554c317187cb72b63b8fdba12fe4bfba923784da" }
 
 [build-dependencies]
 embed-resource = "3"

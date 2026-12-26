@@ -55,6 +55,25 @@ pub fn in_files(n: u64) -> String {
     }
 }
 
+/// How long the scan took, as a person would say it: `3.6 s` (or `14 s` when it ran long).
+pub fn seconds(secs: f32) -> String {
+    if secs >= 10.0 {
+        format!("{} s", secs.round() as u64)
+    } else {
+        format!("{:.1} s", (secs * 10.0).round() / 10.0)
+    }
+}
+
+/// `scanned in 3.6 s` / `3,6 s'de tarandı`, for the line under the big number.
+pub fn scanned_in(secs: f32) -> String {
+    let s = seconds(secs);
+    if tr() {
+        format!("{s}'de tarandı")
+    } else {
+        format!("scanned in {s}")
+    }
+}
+
 /// Item titles from `rs-core` are English; the fixed ones the app itself names are said in
 /// Turkish too. Program names stay as they are (Firefox is Firefox).
 pub fn item_title(en: &str) -> String {

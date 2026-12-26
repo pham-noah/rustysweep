@@ -28,6 +28,9 @@ pub struct Palette {
     pub selection_border: Hsla,
     pub danger: Hsla,
     pub tile_bg: Hsla,
+    /// The window is showing HyperGlass: cards thin out so the blur reads through them and they
+    /// catch a light edge.
+    pub glass: bool,
 }
 
 fn hex(c: u32) -> Hsla {
@@ -108,8 +111,8 @@ impl Palette {
             border_strong: hexa(0x000000, 0.14),
             divider: hexa(0x000000, 0.07),
             text: hexa(0x000000, 0.90),
-            text_secondary: hexa(0x000000, 0.70),
-            text_tertiary: hexa(0x000000, 0.55),
+            text_secondary: hexa(0x000000, 0.72),
+            text_tertiary: hexa(0x000000, 0.62),
             accent: hex(accent),
             accent_text: accent_on(accent),
             hover: hexa(0x000000, 0.04),
@@ -117,6 +120,7 @@ impl Palette {
             selection: hexa(0x000000, 0.06),
             selection_border: hexa(accent, 0.55),
             danger: hex(0xC42B1C),
+            glass: false,
         }
     }
 
@@ -137,8 +141,8 @@ impl Palette {
             border_strong: hexa(0xFFFFFF, 0.15),
             divider: hexa(0xFFFFFF, 0.07),
             text: hexa(0xFFFFFF, 0.94),
-            text_secondary: hexa(0xFFFFFF, 0.70),
-            text_tertiary: hexa(0xFFFFFF, 0.52),
+            text_secondary: hexa(0xFFFFFF, 0.72),
+            text_tertiary: hexa(0xFFFFFF, 0.62),
             accent: hex(accent),
             accent_text: accent_on(accent),
             hover: hexa(0xFFFFFF, 0.06),
@@ -146,6 +150,22 @@ impl Palette {
             selection: hexa(0xFFFFFF, 0.085),
             selection_border: hexa(accent, 0.55),
             danger: hex(0xFF99A4),
+            glass: false,
         }
+    }
+
+    /// The palette as it sits over HyperGlass (rustyfiles' layering): the window veil thins to
+    /// the surface-wash strength, the title bar goes clear, and a card turns into a pane the
+    /// frosted desktop shows through instead of an opaque slab. At surface 50 a dark card keeps
+    /// about a third of its fill, so the blur reads but white text still holds contrast.
+    pub fn over_glass(mut self, surface: u8) -> Self {
+        let (w, c) = crate::look::glass_washes(self.dark, surface);
+        let v = f32::from(surface.min(100)) / 100.0;
+        self.glass = true;
+        self.window_bg.a = w;
+        self.content_bg.a = c;
+        self.titlebar_bg.a = 0.0;
+        self.card_bg.a = 0.10 + 0.24 * v;
+        self
     }
 }

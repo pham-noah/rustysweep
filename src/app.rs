@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Theme, ThemeMode, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use rs_core::scan::{self, RealProbe};
@@ -34,6 +35,7 @@ const ICON_REFRESH: &str = "icons/refresh-cw.svg";
 const ICON_SHIELD: &str = "icons/shield-check.svg";
 const ICON_CHECK: &str = "icons/circle-check.svg";
 const ICON_ALERT: &str = "icons/circle-alert.svg";
+const ICON_PAUSE: &str = "icons/circle-pause.svg";
 const ICON_SPARKLES: &str = "icons/sparkles.svg";
 
 /// What one clean did, for the summary card.
@@ -68,6 +70,8 @@ pub struct Sweep {
     glass_started: bool,
     scan: Option<scan::Report>,
     scanning: bool,
+    /// How long the last finished scan took, for the "scanned in 3.6 s" note.
+    scan_secs: Option<f32>,
     scan_done: Option<Instant>,
     checked: HashSet<String>,
     /// false: the simple view (one button, no boxes). true: every item with its box.
@@ -226,6 +230,15 @@ fn join_names(names: &[String]) -> String {
     }
 }
 
+/// `in 45,027 files · scanned in 3.6 s` (the time is left off a scan that has not reported one).
+fn taken_line(files: u64, secs: Option<f32>) -> String {
+    let files = i18n::in_files(files);
+    match secs {
+        Some(s) => format!("{files} · {}", i18n::scanned_in(s)),
+        None => files,
+    }
+}
+
 // ------------------------------------------------------------------------ buttons ----
 
 #[derive(Clone, Copy, PartialEq)]
@@ -327,6 +340,7 @@ impl Sweep {
             glass_started: false,
             scan: None,
             scanning: false,
+            scan_secs: None,
             scan_done: None,
             checked: HashSet::new(),
             advanced: false,
@@ -366,15 +380,18 @@ impl Sweep {
                     let roots = Roots::from_env();
                     let table = rules::embedded(&roots)?;
                     let items = discover::discover(&roots, &table);
-                    Ok::<scan::Report, String>(scan::scan(items, SCAN_BUDGET, Arc::new(RealProbe)))
+                    let started = Instant::now();
+                    let report = scan::scan(items, SCAN_BUDGET, Arc::new(RealProbe));
+                    Ok::<(scan::Report, f32), String>((report, started.elapsed().as_secs_f32()))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.scanning = false;
                 this.scan_done = Some(Instant::now());
                 match result {
-                    Ok(report) => {
+                    Ok((report, secs)) => {
                         this.checked = report.found.iter().filter(|f| f.item.checked && f.running.is_none()).map(|f| f.item.id.clone()).collect();
+                        this.scan_secs = Some(secs);
                         this.scan = Some(report);
                     }
                     Err(e) => this.error = Some(e),
@@ -481,9 +498,10 @@ impl Sweep {
         };
         i18n::set_language(new_look.language.as_deref().or(self.lang_arg.as_deref()));
         Theme::change(if new_look.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
-        self.p = new_look.palette;
-        if self.glass_shown {
-            self.wash_over_glass();
+        let shown = self.glass_shown;
+        let palette = if shown { new_look.palette.over_glass(new_look.surface) } else { new_look.palette };
+        self.p = palette;
+        if shown {
             window.set_background_appearance(WindowBackgroundAppearance::Transparent);
         } else {
             window.set_background_appearance(new_look.material);
@@ -503,11 +521,46 @@ impl Sweep {
         cx.notify();
     }
 
-    fn wash_over_glass(&mut self) {
-        let (w, c) = look::glass_washes(self.p.dark, self.look.surface);
-        self.p.window_bg.a = w;
-        self.p.content_bg.a = c;
-        self.p.titlebar_bg.a = 0.0;
+    /// Over the glass the palette thins (see `Palette::over_glass`); over Mica it is the plain one.
+    fn palette_for(&self, glass_shown: bool) -> Palette {
+        if glass_shown { self.look.palette.over_glass(self.look.surface) } else { self.look.palette }
+    }
+
+    /// The light catching the top edge of a pane over the glass (rustyfiles' glass look); over
+    /// Mica a card stays flat.
+    fn glass_edge(p: Palette) -> AnyElement {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(1.5))
+            .rounded_t(px(12.0))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(Hsla { a: 0.20, ..p.text }, 0.),
+                linear_color_stop(Hsla { a: 0.0, ..p.text }, 1.),
+            ))
+            .into_any_element()
+    }
+
+    /// A soft fade at the foot of the list so the last row scrolls under it instead of being
+    /// sliced in half by the card edge.
+    fn list_fade(p: Palette) -> AnyElement {
+        let under = if p.glass { Hsla { a: 0.85, ..p.content_bg } } else { p.card_bg };
+        div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .h(px(26.0))
+            .rounded_b(px(12.0))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(Hsla { a: 0.0, ..under }, 0.),
+                linear_color_stop(under, 1.),
+            ))
+            .into_any_element()
     }
 
     fn start_glass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -564,9 +617,8 @@ impl Sweep {
             return;
         }
         self.glass_shown = shown;
-        self.p = self.look.palette;
+        self.p = self.palette_for(shown);
         if shown {
-            self.wash_over_glass();
             window.set_background_appearance(WindowBackgroundAppearance::Transparent);
         } else {
             window.set_background_appearance(self.look.material);
@@ -593,7 +645,8 @@ impl Sweep {
             .border_color(p.border)
             .px(px(18.0 * z))
             .py(px(14.0 * z))
-            .gap(px(10.0 * z));
+            .gap(px(10.0 * z))
+            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
 
         let on_scan = cx.listener(|this, _: &ClickEvent, _w, cx| this.begin_scan(cx));
         let on_free = cx.listener(|this, _: &ClickEvent, _w, cx| {
@@ -749,7 +802,7 @@ impl Sweep {
                                 div()
                                     .text_size(px(12.0 * z))
                                     .text_color(p.text_tertiary)
-                                    .child(i18n::in_files(picked_files)),
+                                    .child(taken_line(picked_files, self.scan_secs)),
                             ),
                     )
                     .child(
@@ -834,7 +887,7 @@ impl Sweep {
                 h_flex()
                     .items_center()
                     .gap(px(6.0 * z))
-                    .child(icon(ICON_ALERT, 14.0 * z, p.text_secondary))
+                    .child(icon(ICON_PAUSE, 14.0 * z, p.text_secondary))
                     .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(hint)),
             );
         }
@@ -897,6 +950,7 @@ impl Sweep {
             .bg(p.card_bg)
             .border_1()
             .border_color(Hsla { a: 0.55, ..p.accent })
+            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
             .child(div().text_size(px(13.0 * z)).text_color(p.text).child(text))
             .child(
                 h_flex()
@@ -966,6 +1020,7 @@ impl Sweep {
                 .bg(p.card_bg)
                 .border_1()
                 .border_color(p.border)
+                .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
                 .child(div().pt(px(2.0)).child(icon(ICON_CHECK, 22.0 * z, p.accent)))
                 .child(col)
                 .into_any_element(),
@@ -1004,10 +1059,7 @@ impl Sweep {
                 .on_click(click)
                 .child(label);
             if active {
-                base.bg(p.accent.opacity(0.22))
-                    .text_color(p.accent)
-                    .font_weight(FontWeight::MEDIUM)
-                    .into_any_element()
+                base.bg(Hsla { a: if p.dark { 0.16 } else { 0.10 }, ..p.text }).text_color(p.text).font_weight(FontWeight::SEMIBOLD).into_any_element()
             } else {
                 base.text_color(p.text_secondary).hover(|s| s.text_color(p.text).bg(p.hover)).into_any_element()
             }
@@ -1111,7 +1163,8 @@ impl Sweep {
                     .w_full()
                     .items_center()
                     .gap(px(8.0))
-                    .px(px(8.0))
+                    .pl(px(36.0 * z))
+                    .pr(px(10.0 * z))
                     .pt(px(12.0))
                     .pb(px(2.0))
                     .child(
@@ -1131,7 +1184,8 @@ impl Sweep {
                     .items_center()
                     .gap(px(10.0 * z))
                     .px(px(10.0 * z))
-                    .py(px(8.0 * z))
+                    .py(px(7.0 * z))
+                    .min_h(px(40.0 * z))
                     .rounded(px(8.0))
                     .bg(p.tile_bg)
                     .hover(|s| s.bg(p.hover));
@@ -1152,7 +1206,7 @@ impl Sweep {
                             }),
                     );
                 } else if r.running {
-                    row = row.child(icon(ICON_ALERT, 16.0 * z, p.text_tertiary));
+                    row = row.child(icon(ICON_PAUSE, 16.0 * z, p.text_secondary));
                 } else {
                     row = row.child(icon(ICON_CHECK, 16.0 * z, p.accent));
                 }
@@ -1219,6 +1273,8 @@ impl Sweep {
             .bg(p.card_bg)
             .border_1()
             .border_color(p.border)
+            .when(p.glass, |d| d.shadow_lg().child(Self::glass_edge(p)))
+            .relative()
             .overflow_hidden()
             .child(
                 div()
@@ -1226,8 +1282,9 @@ impl Sweep {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(v_flex().w_full().gap(px(6.0)).p(px(10.0)).children(rows)),
+                    .child(v_flex().w_full().gap(px(6.0)).px(px(10.0)).pt(px(10.0)).pb(px(20.0)).children(rows)),
             )
+            .child(Self::list_fade(p))
             .into_any_element()
     }
 }
@@ -1274,6 +1331,7 @@ impl Render for Sweep {
                 v_flex()
                     .flex_1()
                     .min_h(px(0.))
+                    .bg(p.content_bg)
                     .px(px(20.0))
                     .pt(px(2.0))
                     .pb(px(14.0))

@@ -18,7 +18,45 @@ use serde_json::json;
 
 const SCAN_BUDGET: Duration = Duration::from_secs(30);
 
+
+/// A minimal logger for the glass engine's statistics (`RUSTYFILES_GLASS_STATS=1`, written to
+/// `ui.log` beside the clean log): the window is a windows-subsystem binary, so there is no
+/// console to watch, and `RUSTYSWEEP_LOG=1` is what turns it on.
+struct SweepLog;
+
+impl log::Log for SweepLog {
+    fn enabled(&self, meta: &log::Metadata) -> bool {
+        meta.level() <= log::Level::Info
+    }
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        use std::io::Write as _;
+        let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let path = base.join(rs_core::ID).join("ui.log");
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "{}", record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+static SWEEP_LOG: SweepLog = SweepLog;
+
+/// Installs [`SweepLog`] when the environment asks for it.
+fn init_log() {
+    let asked = std::env::var_os("RUSTYSWEEP_LOG").is_some() || std::env::var("RUSTYFILES_GLASS_STATS").is_ok_and(|v| v == "1");
+    if asked && log::set_logger(&SWEEP_LOG).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+}
+
 fn main() {
+    init_log();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Unknown arguments are ignored on purpose: a later rustyfiles may hand an add-on more than it
     // knows today (`--theme`, `--lang`, `--parent` and others arrive this way).
