@@ -1,5 +1,13 @@
-//! RustySweep, the disk cleaner add-on of rustyfiles. This build answers on the command line
-//! (`--scan`, `--version`, `--uninstall`); the window is being built on the same core.
+//! RustySweep, the disk cleaner add-on of rustyfiles: the window, and on the command line
+//! `--scan`, `--version` and `--uninstall` (which rustyfiles runs when the add-on is removed).
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod glass;
+mod i18n;
+mod look;
+mod palette;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,13 +35,23 @@ fn main() {
         let budget = budget_from(&args);
         std::process::exit(run_scan(json_out, budget));
     }
-    print_help();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print_help();
+        return;
+    }
+    // no command line action: the window. rustyfiles starts add-ons with `--theme <mode> --lang <code>`.
+    app::run(flag_value(&args, "--theme"), flag_value(&args, "--lang"));
+}
+
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned().filter(|v| !v.is_empty())
 }
 
 fn print_help() {
     println!(
         "RustySweep {} - the disk cleaner add-on of rustyfiles
 
+  rustysweep                   open the window
   rustysweep --scan [--json]   show what can be freed, without deleting anything
                                (--budget <seconds> caps the scan; the default is 30)
   rustysweep --version         print the version

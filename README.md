@@ -14,23 +14,31 @@ skipped whole. Links are never followed.
 
 ## Status
 
-Early. The scan and the cleaner are in `crates/rs-core` with tests; the binary answers `--scan`
-on the command line. The window and the add-on listing come next.
+Early. The scan, the cleaner and the window are here, with tests. The add-on listing comes next.
 
 ## Build and try
 
 ```
 cargo test
 cargo run -- --scan
+cargo run
 ```
 
-`--scan` is read-only. It prints what it would clean, grouped, with sizes.
+`--scan` is read-only: it prints what it would clean, grouped, with sizes. Without arguments the
+window opens and scans straight away; nothing is deleted until you press Clean and confirm.
 
 ## As a rustyfiles add-on
 
 Installed from rustyfiles' add-on list, the program is `rustysweep.exe` with its settings in
-`%APPDATA%\rustysweep` and its clean log in `%LOCALAPPDATA%\rustysweep\clean.log`. `--uninstall`
-removes both. `--theme` and `--lang` are accepted and, once the window is there, followed.
+`%APPDATA%\rustysweep`, its clean log in `%LOCALAPPDATA%\rustysweep\clean.log` and a short
+`ui.log` beside it. `--uninstall` removes the settings and the log.
+
+The window follows rustyfiles' look: `look.json` two folders above the program (`RUSTYFILES_LOOK`
+when rustyfiles passes it) is read at start and watched while the window is open, so a theme,
+accent, font, text size, language or material change shows up without a restart. HyperGlass is
+asked for with `"material": "glass"`; while it starts, or where it cannot run, the window keeps
+Mica, Acrylic or a solid fill. `--theme <system|light|dark|black>` and `--lang <code>` are the
+fallback when there is no look file (English and Turkish in the window).
 
 ## Licence
 

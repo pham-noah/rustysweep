@@ -28,4 +28,25 @@ path = "src/main.rs"
 
 [dependencies]
 rs-core = { path = "crates/rs-core" }
+serde.workspace = true
 serde_json.workspace = true
+# the window: the same kit rustyfiles draws its own windows with, and its live glass engine
+gpui-kit = "=1.0.0"
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Registry"] }
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 8
+strip = true

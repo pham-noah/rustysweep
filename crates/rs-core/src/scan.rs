@@ -29,12 +29,14 @@ impl OpenProbe for NeverOpen {
     }
 }
 
+#[derive(Clone)]
 pub struct DirStat {
     pub dir: PathBuf,
     pub bytes: u64,
     pub files: u64,
 }
 
+#[derive(Clone)]
 pub struct Found {
     pub item: Item,
     pub dirs: Vec<DirStat>,
