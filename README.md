@@ -16,18 +16,33 @@ skipped whole. Links are never followed.
 
 ## Status
 
-Early. The scan, the cleaner and the window are here, with tests. The add-on listing comes next.
+Early. The scan, the cleaner, the window, the icon and the screenshots are here, with tests. The
+add-on listing comes next.
 
 ## Build and try
 
 ```
 cargo test
-cargo run -- --scan
 cargo run
 ```
 
-`--scan` is read-only: it prints what it would clean, grouped, with sizes. Without arguments the
-window opens and scans straight away; nothing is deleted until you press Clean and confirm.
+The window opens and scans straight away; nothing is deleted until you press **Free up space** and
+confirm. `rustysweep.exe --scan` is the read-only command line view: it prints what it would
+clean, grouped, with sizes.
+
+## The window
+
+One number, one button. The big figure is what you can free right now and **Free up space** opens
+a confirmation that names the amount, then frees it. The list under **Recommended** shows what
+that button will clean, grouped by kind, with the small things folded into one line; **All items**
+shows every cache the scan found, each with its own box, including the developer caches and the
+Recycle Bin that stay off by default.
+
+It speaks plainly: programs are named the way a person names them, a browser that is open is
+described as open with the amount closing it would free (and coming back to the window after
+closing it scans again), and the result says how much was freed and how much room the drive has
+now, with the clean log path for when you want receipts. The look, colours, font, text size,
+language and material follow rustyfiles (see below).
 
 ## As a rustyfiles add-on
 
@@ -48,7 +63,7 @@ The window in rustyfiles' dark look (accent `#5CA9E3`) and its light look, on a 
 
 | Dark | Light |
 |---|---|
-| ![RustySweep, dark](assets/screenshot-dark.png) | ![RustySweep, light](assets/screenshot-light.png) |
+| <img src="assets/screenshot-dark.png" alt="RustySweep, dark"> | <img src="assets/screenshot-light.png" alt="RustySweep, light"> |
 
 ## Licence
 

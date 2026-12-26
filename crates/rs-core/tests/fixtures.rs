@@ -165,7 +165,7 @@ fn a_webview2_folder_is_found_and_only_its_caches_are_targets() {
     let items = discover::discover(&roots, &[]);
     assert!(!items.iter().any(|i| i.id.starts_with("chromium:")), "an EBWebView folder is found once, by webview2: {:?}", items.iter().map(|i| &i.id).collect::<Vec<_>>());
     let wv = find(&items, "webview2:").clone();
-    assert_eq!(wv.title, "com.example.app (WebView2)");
+    assert_eq!(wv.title, "Example");
     assert_eq!(wv.group, Group::Apps);
     assert!(wv.dirs.iter().all(|d| !d.ends_with("Local Storage")));
     let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
@@ -185,7 +185,7 @@ fn firefox_profiles_are_found_and_a_held_parent_lock_means_it_is_running() {
     let items = discover::discover(&roots, &[]);
     let ff = find(&items, "firefox:");
     assert_eq!(ff.group, Group::Browsers);
-    assert!(ff.title.contains("abc123.default-release"));
+    assert_eq!(ff.title, "Firefox");
 
     // a closed profile: the lock is there but nothing holds it
     let report = scan::scan(items.clone(), BUDGET, Arc::new(NeverOpen));

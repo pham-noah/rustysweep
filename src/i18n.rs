@@ -28,10 +28,7 @@ pub fn group_title(en: &'static str) -> &'static str {
         "Windows" => t("Windows", "Windows"),
         "Development tools" => t("Development tools", "Geliştirme araçları"),
         "Recycle Bin" => t("Recycle Bin", "Geri Dönüşüm Kutusu"),
-        other => match other {
-            "Browsers" => "Browsers",
-            _ => other,
-        },
+        other => other,
     }
 }
 
@@ -47,12 +44,41 @@ pub fn commas(n: u64) -> String {
     out
 }
 
-pub fn files_word(n: u64) -> String {
-    if n == 1 {
-        if tr() { "1 dosya".to_string() } else { "1 file".to_string() }
-    } else if tr() {
-        format!("{} dosya", commas(n))
+/// `in 430,956 files` / `430,956 dosyada` for the line under the big number.
+pub fn in_files(n: u64) -> String {
+    if tr() {
+        format!("{} dosyada", commas(n))
+    } else if n == 1 {
+        "in 1 file".to_string()
     } else {
-        format!("{} files", commas(n))
+        format!("in {} files", commas(n))
     }
+}
+
+/// Item titles from `rs-core` are English; the fixed ones the app itself names are said in
+/// Turkish too. Program names stay as they are (Firefox is Firefox).
+pub fn item_title(en: &str) -> String {
+    if !tr() {
+        return en.to_string();
+    }
+    if let Some(rest) = en.strip_prefix("Recycle Bin (") {
+        return format!("Geri Dönüşüm Kutusu ({rest}");
+    }
+    let tr_text = match en {
+        "Temporary files" => "Geçici dosyalar",
+        "Crash dumps" => "Çökme dökümleri",
+        "Windows internet cache" => "Windows internet önbelleği",
+        "DirectX shader cache" => "DirectX gölgelendirici önbelleği",
+        "uv cache" => "uv önbelleği",
+        "npm cache" => "npm önbelleği",
+        "pip cache" => "pip önbelleği",
+        "cargo registry cache" => "cargo kayıt defteri önbelleği",
+        "Gradle caches" => "Gradle önbellekleri",
+        "Go build cache" => "Go derleme önbelleği",
+        "NuGet HTTP cache" => "NuGet HTTP önbelleği",
+        "Electron download cache" => "Electron indirme önbelleği",
+        "electron-builder cache" => "electron-builder önbelleği",
+        other => other,
+    };
+    tr_text.to_string()
 }

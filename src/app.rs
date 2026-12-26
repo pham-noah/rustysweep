@@ -1,14 +1,14 @@
-//! The window: one list of what can be freed, grouped, with Scan, Clean behind a confirmation,
-//! and a summary of what was freed and skipped.
+//! The window. It answers one question — how much can go — and then does it behind one button,
+//! with the list kept as the detail view behind "Choose what to clean". Copy stays plain: no
+//! folder names nobody knows, no lock files, no jargon.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{Disableable as _, Theme, ThemeMode, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 
 use rs_core::scan::{self, RealProbe};
@@ -23,6 +23,19 @@ use crate::palette::Palette;
 /// window in "Scanning" for minutes; on this machine a full pass takes 10 to 30 seconds.
 const SCAN_BUDGET: Duration = Duration::from_secs(60);
 
+/// Items smaller than this fold into one line in the simple view; they are still cleaned.
+const SMALL: u64 = 5_000_000;
+
+/// A close must have happened before returning to the window counts as a reason to look again.
+const FOCUS_RESCAN_AFTER: Duration = Duration::from_secs(15);
+
+const ICON_BROOM: &str = "icons/broom.svg";
+const ICON_REFRESH: &str = "icons/refresh-cw.svg";
+const ICON_SHIELD: &str = "icons/shield-check.svg";
+const ICON_CHECK: &str = "icons/circle-check.svg";
+const ICON_ALERT: &str = "icons/circle-alert.svg";
+const ICON_SPARKLES: &str = "icons/sparkles.svg";
+
 /// What one clean did, for the summary card.
 struct Summary {
     freed: u64,
@@ -30,6 +43,17 @@ struct Summary {
     skipped: usize,
     refused: Vec<String>,
     log: PathBuf,
+    free_now: Option<u64>,
+}
+
+/// One line of the list: a program's caches (in the simple view several cache folders of one
+/// program are one line) or one advanced row.
+struct Row {
+    title: String,
+    bytes: u64,
+    running: bool,
+    /// Only in the advanced view: the item whose box this line ticks.
+    id: Option<String>,
 }
 
 pub struct Sweep {
@@ -44,7 +68,10 @@ pub struct Sweep {
     glass_started: bool,
     scan: Option<scan::Report>,
     scanning: bool,
+    scan_done: Option<Instant>,
     checked: HashSet<String>,
+    /// false: the simple view (one button, no boxes). true: every item with its box.
+    advanced: bool,
     confirming: bool,
     cleaning: bool,
     outcome: Option<Summary>,
@@ -80,8 +107,8 @@ pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
             .detach();
 
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(940.), px(700.)), cx))),
-                window_min_size: Some(size(px(720.), px(520.))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(960.), px(720.)), cx))),
+                window_min_size: Some(size(px(780.), px(560.))),
                 window_background: resolved.material,
                 ..TitleBar::window_options()
             };
@@ -171,17 +198,119 @@ fn human(bytes: u64) -> String {
     if i == 0 { format!("{bytes} bytes") } else { format!("{v:.1} {}", UNITS[i]) }
 }
 
-fn with_commas(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+/// Free space on the system drive right now, for the "C: now has X free" line.
+#[cfg(windows)]
+fn free_now() -> Option<(String, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let root = format!("{sys}\\");
+    let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut avail = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some((sys, avail))
 }
+
+#[cfg(not(windows))]
+fn free_now() -> Option<(String, u64)> {
+    None
+}
+
+/// `Brave`, `Brave and Helium`, `Brave, Helium and Firefox` / Turkish with `ve`.
+fn join_names(names: &[String]) -> String {
+    let and = t("and", "ve");
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} {and} {b}"),
+        many => format!("{}, {and} {}", many[..many.len() - 1].join(", "), many[many.len() - 1]),
+    }
+}
+
+// ------------------------------------------------------------------------ buttons ----
+
+#[derive(Clone, Copy, PartialEq)]
+enum Btn {
+    Primary,
+    Quiet,
+    Ghost,
+}
+
+/// rustyfiles' button: a small rounded box, accent-filled for the one main action, quiet for the
+/// rest, with a focus ring and a pressed state. Every size is multiplied by `z` so the look's
+/// text size scales the whole window.
+fn button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    kind: Btn,
+    icon: Option<&'static str>,
+    enabled: bool,
+    z: f32,
+    p: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let (height, pad, font) = match kind {
+        Btn::Primary => (38.0, 18.0, 13.5),
+        Btn::Quiet => (32.0, 12.0, 12.5),
+        Btn::Ghost => (28.0, 8.0, 12.0),
+    };
+    let (fg, base) = match kind {
+        Btn::Primary => (
+            p.accent_text,
+            div()
+                .id(ElementId::Name(id.into()))
+                .bg(p.accent)
+                .border_color(p.accent)
+                .text_color(p.accent_text)
+                .font_weight(FontWeight::SEMIBOLD)
+                .hover(|s| s.opacity(0.9))
+                .active(|s| s.opacity(0.82)),
+        ),
+        Btn::Quiet => (
+            p.text,
+            div()
+                .id(ElementId::Name(id.into()))
+                .bg(p.hover)
+                .border_color(p.border_strong)
+                .text_color(p.text)
+                .hover(|s| s.bg(p.pressed))
+                .active(|s| s.opacity(0.85)),
+        ),
+        Btn::Ghost => (
+            p.text_secondary,
+            div()
+                .id(ElementId::Name(id.into()))
+                .border_color(Hsla { a: 0.0, ..p.border })
+                .text_color(p.text_secondary)
+                .hover(|s| s.bg(p.hover).text_color(p.text)),
+        ),
+    };
+    let base = base
+        .h(px(height * z))
+        .px(px(pad * z))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(7.0 * z))
+        .rounded(px(8.0))
+        .border_1()
+        .text_size(px(font * z))
+        .whitespace_nowrap()
+        .cursor_pointer();
+    let base = if enabled {
+        base.tab_index(0).focus_visible(move |s| s.border_color(p.accent)).on_click(on_click)
+    } else {
+        base.opacity(0.45)
+    };
+    base.children(icon.map(|path| Icon::default().path(path).with_size(px((font + 3.0) * z)).text_color(fg)))
+        .child(label.into())
+        .into_any_element()
+}
+
+fn icon(path: &'static str, size_px: f32, color: Hsla) -> Icon {
+    Icon::default().path(path).with_size(px(size_px)).text_color(color)
+}
+
+// ------------------------------------------------------------------------ the view ----
 
 impl Sweep {
     fn new(look: Look, look_watch: Watch, theme_arg: Option<String>, lang_arg: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -198,7 +327,9 @@ impl Sweep {
             glass_started: false,
             scan: None,
             scanning: false,
+            scan_done: None,
             checked: HashSet::new(),
+            advanced: false,
             confirming: false,
             cleaning: false,
             outcome: None,
@@ -215,12 +346,16 @@ impl Sweep {
             }
         })
         .detach();
+        // coming back to the window after closing a browser is the moment to look again
+        cx.observe_window_activation(window, |this, _window, cx| this.rescan_if_something_closed(cx)).detach();
         this
     }
 
     fn begin_scan(&mut self, cx: &mut Context<Self>) {
+        if self.scanning || self.cleaning {
+            return;
+        }
         self.scanning = true;
-        self.scan = None;
         self.confirming = false;
         self.error = None;
         cx.notify();
@@ -236,6 +371,7 @@ impl Sweep {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.scanning = false;
+                this.scan_done = Some(Instant::now());
                 match result {
                     Ok(report) => {
                         this.checked = report.found.iter().filter(|f| f.item.checked && f.running.is_none()).map(|f| f.item.id.clone()).collect();
@@ -247,6 +383,20 @@ impl Sweep {
             });
         })
         .detach();
+    }
+
+    /// After closing a browser and coming back, look again on its own so its space shows up
+    /// without the person having to press anything.
+    fn rescan_if_something_closed(&mut self, cx: &mut Context<Self>) {
+        if self.scanning || self.cleaning || self.confirming {
+            return;
+        }
+        let Some(scan) = &self.scan else { return };
+        let busy_programs = scan.found.iter().any(|f| f.bytes > 0 && f.running.is_some());
+        let cooled = self.scan_done.is_none_or(|at| at.elapsed() >= FOCUS_RESCAN_AFTER);
+        if busy_programs && cooled {
+            self.begin_scan(cx);
+        }
     }
 
     fn set_checked(&mut self, id: &str, on: bool) {
@@ -292,7 +442,7 @@ impl Sweep {
                 .spawn(async move {
                     let roots = Roots::from_env();
                     let mut file_log = rs_core::log::Log::open(&log).ok();
-                    let mut s = Summary { freed: 0, removed_files: 0, skipped: 0, refused: Vec::new(), log: log.clone() };
+                    let mut s = Summary { freed: 0, removed_files: 0, skipped: 0, refused: Vec::new(), log: log.clone(), free_now: None };
                     for f in &founds {
                         let out = clean::clean(f, &roots, file_log.as_mut());
                         if let Some(r) = out.refused {
@@ -302,6 +452,7 @@ impl Sweep {
                         s.removed_files += out.removed_files;
                         s.skipped += out.skipped.len();
                     }
+                    s.free_now = free_now().map(|(_, free)| free);
                     s
                 })
                 .await;
@@ -380,29 +531,29 @@ impl Sweep {
                 let ms = if shown { 500 } else { 50 };
                 cx.background_executor().timer(Duration::from_millis(ms)).await;
                 let Ok(go_on) = this.update_in(cx, |this, window, cx| match this.glass.poll(generation) {
-                Poll::Stop => {
-                    ui_log("glass stopped");
-                    false
-                }
-                Poll::Starting => true,
-                Poll::Running { first } => {
-                    if first {
-                        ui_log("glass running");
-                        this.set_glass_shown(true, window, cx);
+                    Poll::Stop => {
+                        ui_log("glass stopped");
+                        false
                     }
-                    true
+                    Poll::Starting => true,
+                    Poll::Running { first } => {
+                        if first {
+                            ui_log("glass running");
+                            this.set_glass_shown(true, window, cx);
+                        }
+                        true
+                    }
+                    Poll::Failed => {
+                        ui_log(&format!("glass failed: {:?}", this.glass.failure()));
+                        this.set_glass_shown(false, window, cx);
+                        false
+                    }
+                }) else {
+                    break;
+                };
+                if !go_on {
+                    break;
                 }
-                Poll::Failed => {
-                    ui_log(&format!("glass failed: {:?}", this.glass.failure()));
-                    this.set_glass_shown(false, window, cx);
-                    false
-                }
-            }) else {
-                break;
-            };
-            if !go_on {
-                break;
-            }
             }
         })
         .detach();
@@ -430,15 +581,307 @@ impl Sweep {
         if self.glass_shown { Hsla { a: look::glass_bar_wash(self.look.surface), ..self.p.card_bg } } else { self.p.window_bg }
     }
 
-    fn confirm_banner(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The card at the top: the number, the one button, and the sentence that answers "will it
+    /// touch my stuff?".
+    fn hero(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        let card = v_flex()
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .px(px(18.0 * z))
+            .py(px(14.0 * z))
+            .gap(px(10.0 * z));
+
+        let on_scan = cx.listener(|this, _: &ClickEvent, _w, cx| this.begin_scan(cx));
+        let on_free = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            if this.can_clean() {
+                this.confirming = true;
+                cx.notify();
+            }
+        });
+
+        if self.scanning {
+            let track = div().w_full().h(px(4.0)).rounded_full().bg(p.border).overflow_hidden().child(
+                div()
+                    .h_full()
+                    .w(relative(0.28))
+                    .rounded_full()
+                    .bg(p.accent)
+                    .with_animation("rs-scan-bar", Animation::new(Duration::from_millis(1300)).repeat(), |el, delta| {
+                        el.left(relative(delta * 1.28 - 0.28))
+                    }),
+            );
+            return card
+                .child(
+                    div()
+                        .text_size(px(22.0 * z))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(t("Scanning…", "Taranıyor…")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5 * z))
+                        .text_color(p.text_secondary)
+                        .child(t("Looking for caches that come back by themselves.", "Kendiliğinden geri gelen önbellekler aranıyor.")),
+                )
+                .child(track)
+                .into_any_element();
+        }
+
+        if let Some(err) = &self.error {
+            return card
+                .child(
+                    div()
+                        .text_size(px(20.0 * z))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(t("Could not scan", "Taranamadı")),
+                )
+                .child(div().text_size(px(12.5 * z)).text_color(p.text_secondary).child(err.clone()))
+                .child(
+                    h_flex().gap(px(8.0)).child(button(
+                        "rs-scan-error",
+                        t("Scan again", "Yeniden tara"),
+                        Btn::Quiet,
+                        Some(ICON_REFRESH),
+                        true,
+                        z,
+                        p,
+                        on_scan,
+                    )),
+                )
+                .into_any_element();
+        }
+
+        let visible = self.visible();
+        let picked = self.selected_founds();
+        let picked_bytes: u64 = picked.iter().map(|f| f.bytes).sum();
+        let picked_files: u64 = picked.iter().map(|f| f.files).sum();
+
+        // nothing to clean right now: a short, kind answer, not an empty table. In the simple view
+        // "nothing" also covers "only the caches that are left out are non-empty".
+        let nothing_more = visible.is_empty() || (!self.advanced && picked.is_empty());
+        if self.scan.is_some() && nothing_more {
+            let mut card = card
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(10.0 * z))
+                        .child(icon(ICON_SPARKLES, 22.0 * z, p.accent))
+                        .child(
+                            div()
+                                .text_size(px(20.0 * z))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child(t("Nothing to clean right now", "Şu an temizlenecek bir şey yok")),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5 * z))
+                        .text_color(p.text_secondary)
+                        .child(t("You're good. Caches refill as you browse.", "Her şey yolunda. Gezdikçe önbellekler yeniden dolar.")),
+                );
+            if !visible.is_empty() {
+                card = card.child(
+                    div()
+                        .text_size(px(12.0 * z))
+                        .text_color(p.text_tertiary)
+                        .child(t(
+                            "Development caches and the Recycle Bin are left out.",
+                            "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda.",
+                        )),
+                );
+            }
+            return card
+                .child(
+                    h_flex().gap(px(8.0)).child(button(
+                        "rs-scan-empty",
+                        t("Scan again", "Yeniden tara"),
+                        Btn::Quiet,
+                        Some(ICON_REFRESH),
+                        !self.cleaning,
+                        z,
+                        p,
+                        on_scan,
+                    )),
+                )
+                .into_any_element();
+        }
+
+        // ---- the result: one big number, one main button
+        let free_label = if self.cleaning { t("Cleaning…", "Temizleniyor…") } else { t("Free up space", "Yer aç") };
+        let mut body = card
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(16.0 * z))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.0 * z))
+                            .child(
+                                h_flex()
+                                    .items_end()
+                                    .gap(px(8.0 * z))
+                                    .child(
+                                        div()
+                                            .text_size(px(34.0 * z))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child(human(picked_bytes)),
+                                    )
+                                    .child(
+                                        div()
+                                            .pb(px(4.0 * z))
+                                            .text_size(px(14.0 * z))
+                                            .text_color(p.text_secondary)
+                                            .child(t("can be freed", "boşaltılabilir")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0 * z))
+                                    .text_color(p.text_tertiary)
+                                    .child(i18n::in_files(picked_files)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.0 * z))
+                            .child(button(
+                                "rs-scan",
+                                t("Scan again", "Yeniden tara"),
+                                Btn::Quiet,
+                                Some(ICON_REFRESH),
+                                !self.cleaning,
+                                z,
+                                p,
+                                on_scan,
+                            ))
+                            .child(button(
+                                "rs-free",
+                                free_label,
+                                Btn::Primary,
+                                Some(ICON_BROOM),
+                                self.can_clean(),
+                                z,
+                                p,
+                                on_free,
+                            )),
+                    ),
+            );
+
+        // the scan ran out of time: say so plainly
+        let partial = self.scan.as_ref().is_some_and(|r| r.partial);
+        if partial {
+            body = body.child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.0 * z))
+                    .child(icon(ICON_ALERT, 14.0 * z, p.accent))
+                    .child(
+                        div()
+                            .text_size(px(12.0 * z))
+                            .text_color(p.text_secondary)
+                            .child(t("The scan stopped early, so some places weren't checked.", "Tarama erken durdu; bazı yerlere bakılmadı.")),
+                    ),
+            );
+        }
+
+        // something is open: say which and what closing it is worth
+        let busy: Vec<&scan::Found> = visible.iter().copied().filter(|f| f.running.is_some()).collect();
+        if !busy.is_empty() && !self.cleaning {
+            let mut names: Vec<String> = Vec::new();
+            for f in &busy {
+                let name = i18n::item_title(&f.item.title);
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                    names.push(name);
+                }
+            }
+            let extra: u64 = busy.iter().map(|f| f.bytes).sum();
+            let more = names.len().saturating_sub(3);
+            if more > 0 {
+                names.truncate(3);
+            }
+            let who = if more > 0 {
+                if i18n::tr() {
+                    format!("{} ve {} diğerleri", names.join(", "), more)
+                } else {
+                    format!("{} and {more} more", names.join(", "))
+                }
+            } else {
+                join_names(&names)
+            };
+            let hint = if names.len() <= 1 && more == 0 {
+                if i18n::tr() {
+                    format!("{who} açık. Kapatırsan {} daha boşalır.", human(extra))
+                } else {
+                    format!("{who} is open. Close it for {} more.", human(extra))
+                }
+            } else if i18n::tr() {
+                format!("{who} açık. Kapatırsan {} daha boşalır.", human(extra))
+            } else {
+                format!("{who} are open. Close them for {} more.", human(extra))
+            };
+            body = body.child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.0 * z))
+                    .child(icon(ICON_ALERT, 14.0 * z, p.text_secondary))
+                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(hint)),
+            );
+        }
+
+        // the promise, in one quiet line
+        body = body.child(
+            h_flex()
+                .items_center()
+                .gap(px(6.0 * z))
+                .child(icon(ICON_SHIELD, 14.0 * z, p.text_tertiary))
+                .child(
+                    div()
+                        .text_size(px(12.0 * z))
+                        .text_color(p.text_secondary)
+                        .child(t(
+                            "Only cache files. Bookmarks, passwords, history and your files stay.",
+                            "Yalnızca önbellek dosyaları. Yer imleri, parolalar, geçmiş ve dosyaların kalır.",
+                        )),
+                ),
+        );
+
+        // in the simple view, say what is being left out; the tab just below is the way to see it
+        let left_out = visible.iter().any(|f| !self.checked.contains(&f.item.id) && f.running.is_none());
+        if !self.advanced && left_out {
+            body = body.child(
+                div()
+                    .pl(px(20.0 * z))
+                    .text_size(px(12.0 * z))
+                    .text_color(p.text_tertiary)
+                    .child(t(
+                        "Development caches and the Recycle Bin are left out.",
+                        "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda.",
+                    )),
+            );
+        }
+        body.into_any_element()
+    }
+
+    fn confirm_card(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let founds = self.selected_founds();
         let folders: usize = founds.iter().map(|f| f.item.dirs.len()).sum();
         let bytes: u64 = founds.iter().map(|f| f.bytes).sum();
         let text = if i18n::tr() {
-            format!("{folders} önbellek klasörünün içeriği silinsin mi? Klasörler kalır. Kullanımda olan dosyalar atlanır ve günlüğe yazılır. Yaklaşık {} boşalır.", human(bytes))
+            format!("{folders} önbellek klasöründen {} boşaltılsın mı? Klasörler kalır. Kullanımda olan dosyalara dokunulmaz.", human(bytes))
         } else {
-            format!("Delete the contents of {folders} cache folders? The folders stay. Files in use are skipped and written to the log. About {} freed.", human(bytes))
+            format!("Free {} from {folders} cache folders? The folders stay. Files in use are left alone.", human(bytes))
         };
         let on_cancel = cx.listener(|this, _: &ClickEvent, _w, cx| {
             this.confirming = false;
@@ -447,123 +890,345 @@ impl Sweep {
         let on_confirm = cx.listener(|this, _: &ClickEvent, _w, cx| this.clean_selected(cx));
         v_flex()
             .w_full()
-            .gap_2()
-            .p(px(12.))
-            .rounded(px(8.))
+            .gap(px(10.0 * z))
+            .px(px(18.0 * z))
+            .py(px(12.0 * z))
+            .rounded(px(12.0))
             .bg(p.card_bg)
             .border_1()
-            .border_color(p.border)
-            .text_color(p.text)
-            .child(div().text_size(px(13.)).child(text))
+            .border_color(Hsla { a: 0.55, ..p.accent })
+            .child(div().text_size(px(13.0 * z)).text_color(p.text).child(text))
             .child(
-                h_flex().gap_2().justify_end().child(Button::new("confirm-cancel").label(t("Cancel", "Vazgeç")).on_click(on_cancel)).child(
-                    Button::new("confirm-clean").label(t("Clean now", "Temizle")).danger().on_click(on_confirm),
-                ),
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(8.0 * z))
+                    .child(button("rs-cancel", t("Cancel", "Vazgeç"), Btn::Quiet, None, true, z, p, on_cancel))
+                    .child(button("rs-confirm", t("Clean now", "Temizle"), Btn::Primary, None, true, z, p, on_confirm)),
             )
             .into_any_element()
     }
 
-    fn outcome_card(&self) -> Option<AnyElement> {
+    fn outcome_card(&self, z: f32) -> Option<AnyElement> {
         let s = self.outcome.as_ref()?;
         let p = self.p;
-        let headline = if i18n::tr() {
-            format!("{} boşaltıldı, {} dosya silindi. {} atlandı.", human(s.freed), with_commas(s.removed_files), with_commas(s.skipped as u64))
-        } else {
-            format!("Freed {} in {} files. {} skipped.", human(s.freed), with_commas(s.removed_files), with_commas(s.skipped as u64))
-        };
-        let mut col = v_flex().w_full().gap_1().p(px(12.)).rounded(px(8.)).bg(p.card_bg).border_1().border_color(p.border).child(div().text_color(p.text).text_size(px(13.)).child(headline));
+        let mut col = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(2.0 * z))
+            .child(
+                div()
+                    .text_size(px(20.0 * z))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(if i18n::tr() { format!("{} boşaltıldı", human(s.freed)) } else { format!("Freed {}", human(s.freed)) }),
+            );
+        if let Some(free) = s.free_now
+            && let Some((drive, _)) = free_now()
+        {
+            col = col.child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(if i18n::tr() {
+                format!("{drive} sürücüsünde artık {} boş.", human(free))
+            } else {
+                format!("{drive} now has {} free.", human(free))
+            }));
+        }
+        if s.skipped > 0 {
+            col = col.child(
+                div()
+                    .text_size(px(12.5 * z))
+                    .text_color(p.text_secondary)
+                    .child(t("Some files were in use and left alone.", "Kullanımda olan bazı dosyalara dokunulmadı.")),
+            );
+        }
         for r in &s.refused {
-            col = col.child(div().text_color(p.text_secondary).text_size(px(12.)).child(format!("{}: {r}", t("Not cleaned", "Temizlenmedi"))));
+            col = col.child(
+                div()
+                    .text_size(px(12.0 * z))
+                    .text_color(p.text_secondary)
+                    .child(format!("{}: {r}", t("Not cleaned", "Temizlenmedi"))),
+            );
         }
         col = col.child(
-            div().text_color(p.text_tertiary).text_size(px(11.)).child(format!("{}: {}", t("Clean log", "Temizlik günlüğü"), s.log.display())),
+            div()
+                .pt(px(2.0 * z))
+                .text_size(px(11.0 * z))
+                .text_color(p.text_tertiary)
+                .child(format!("{}: {}", t("Clean log", "Temizlik günlüğü"), s.log.display())),
         );
-        Some(col.into_any_element())
+        Some(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(10.0 * z))
+                .px(px(18.0 * z))
+                .py(px(12.0 * z))
+                .rounded(px(12.0))
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(p.border)
+                .child(div().pt(px(2.0)).child(icon(ICON_CHECK, 22.0 * z, p.accent)))
+                .child(col)
+                .into_any_element(),
+        )
     }
 
-    fn list(&self, view: Entity<Self>, _cx: &mut Context<Self>) -> AnyElement {
+    fn tabs_row(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        let on_simple = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.advanced = false;
+            cx.notify();
+        });
+        let on_adv = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.advanced = true;
+            cx.notify();
+        });
+        let on_all = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.check_all(true);
+            cx.notify();
+        });
+        let on_none = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.check_all(false);
+            cx.notify();
+        });
+        let tab = |id: &'static str, label: &'static str, active: bool, click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| -> AnyElement {
+            let base = div()
+                .id(ElementId::Name(id.into()))
+                .h(px(28.0 * z))
+                .px(px(12.0 * z))
+                .flex()
+                .items_center()
+                .rounded(px(6.0))
+                .text_size(px(12.5 * z))
+                .cursor_pointer()
+                .tab_index(0)
+                .on_click(click)
+                .child(label);
+            if active {
+                base.bg(p.accent.opacity(0.22))
+                    .text_color(p.accent)
+                    .font_weight(FontWeight::MEDIUM)
+                    .into_any_element()
+            } else {
+                base.text_color(p.text_secondary).hover(|s| s.text_color(p.text).bg(p.hover)).into_any_element()
+            }
+        };
+        // the active tab still needs its label; the branch above only shapes it
+        let seg = h_flex()
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(p.hover)
+            .border_1()
+            .border_color(p.border)
+            .child(tab("rs-tab-simple", t("Recommended", "Önerilen"), !self.advanced, Box::new(on_simple)))
+            .child(tab("rs-tab-adv", t("All items", "Tüm öğeler"), self.advanced, Box::new(on_adv)));
+        let mut row = h_flex().w_full().items_center().gap(px(8.0 * z)).child(seg).child(div().flex_1());
+        if self.advanced {
+            let picked: u64 = self.selected_founds().iter().map(|f| f.bytes).sum();
+            let total: u64 = self.visible().iter().map(|f| f.bytes).sum();
+            row = row
+                .child(
+                    div()
+                        .text_size(px(12.0 * z))
+                        .text_color(p.text_secondary)
+                        .child(if i18n::tr() {
+                            format!("Seçilen: {} / {}", human(picked), human(total))
+                        } else {
+                            format!("Picked {} of {}", human(picked), human(total))
+                        }),
+                )
+                .child(button("rs-all", t("Check all", "Tümünü seç"), Btn::Ghost, None, !self.cleaning, z, p, on_all))
+                .child(button("rs-none", t("Check none", "Seçimi kaldır"), Btn::Ghost, None, !self.cleaning, z, p, on_none));
+        }
+        row.into_any_element()
+    }
+
+    fn list(&self, z: f32, view: Entity<Self>) -> AnyElement {
         let p = self.p;
         if self.scan.is_none() {
-            let text = if self.scanning {
-                t("Scanning for caches that come back by themselves…", "Kendiliğinden geri gelen önbellekler taranıyor…").to_string()
-            } else {
-                String::new()
-            };
-            return v_flex().flex_1().items_center().justify_center().child(div().text_color(p.text_secondary).child(text)).into_any_element();
+            return div().flex_1().into_any_element();
         }
         let visible = self.visible();
+        if visible.is_empty() {
+            return div().flex_1().into_any_element();
+        }
+        let busy = self.scanning || self.cleaning;
+        // fold the tiny items away only when there is something substantial to list beside them
+        let fold = !self.advanced
+            && visible.iter().any(|f| f.bytes >= SMALL && (self.checked.contains(&f.item.id) || f.running.is_some()));
         let mut rows: Vec<AnyElement> = Vec::new();
+        let mut small_count = 0usize;
+        let mut small_bytes = 0u64;
+        let mut shown_any = false;
+
         for group in Group::ALL {
             let members: Vec<&scan::Found> = visible.iter().copied().filter(|f| f.item.group == group).collect();
             if members.is_empty() {
                 continue;
             }
-            let group_bytes: u64 = members.iter().map(|f| f.bytes).sum();
+            let mut out: Vec<Row> = Vec::new();
+            if self.advanced {
+                for f in &members {
+                    out.push(Row {
+                        title: i18n::item_title(&f.item.title),
+                        bytes: f.bytes,
+                        running: f.running.is_some(),
+                        id: Some(f.item.id.clone()),
+                    });
+                }
+            } else {
+                for f in &members {
+                    let picked = self.checked.contains(&f.item.id);
+                    if !picked && f.running.is_none() {
+                        continue;
+                    }
+                    if fold && f.bytes < SMALL {
+                        small_count += 1;
+                        small_bytes += f.bytes;
+                        continue;
+                    }
+                    let title = i18n::item_title(&f.item.title);
+                    if let Some(r) = out.iter_mut().find(|r| r.title.eq_ignore_ascii_case(&title)) {
+                        r.bytes += f.bytes;
+                        r.running |= f.running.is_some();
+                    } else {
+                        out.push(Row {
+                            title,
+                            bytes: f.bytes,
+                            running: f.running.is_some(),
+                            id: None,
+                        });
+                    }
+                }
+            }
+            if out.is_empty() {
+                continue;
+            }
+            shown_any = true;
+            let group_bytes: u64 = out.iter().map(|r| r.bytes).sum();
             rows.push(
                 h_flex()
                     .w_full()
                     .items_center()
-                    .gap_2()
-                    .mt(px(12.))
-                    .pt(px(6.))
-                    .border_t_1()
-                    .border_color(p.divider)
-                    .child(div().text_color(p.text).font_weight(FontWeight::SEMIBOLD).text_size(px(12.)).child(i18n::group_title(group.title())))
-                    .child(div().text_color(p.text_tertiary).text_size(px(11.)).child(human(group_bytes)))
+                    .gap(px(8.0))
+                    .px(px(8.0))
+                    .pt(px(12.0))
+                    .pb(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5 * z))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text_secondary)
+                            .child(i18n::group_title(group.title())),
+                    )
+                    .child(div().flex_1())
+                    .child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(human(group_bytes)))
                     .into_any_element(),
             );
-            for f in members {
-                let id = f.item.id.clone();
-                let title = f.item.title.clone();
-                let is_checked = self.checked.contains(&id);
-                let disabled = self.scanning || self.cleaning || f.running.is_some();
-                let running_note = f.running.map(|why| {
-                    if i18n::tr() {
-                        format!("{}: {why}", t("in use, skipped", "kullanımda, atlandı"))
-                    } else {
-                        format!("{}: {why}", t("in use, skipped", "kullanımda, atlandı"))
-                    }
-                });
-                let view2 = view.clone();
-                let id2 = id.clone();
-                let mut name = div().flex_1().min_w(px(0.)).text_color(if disabled { p.text_secondary } else { p.text }).text_size(px(13.)).child(title);
-                if let Some(note) = running_note {
-                    name = name.child(div().text_color(p.text_tertiary).text_size(px(11.)).child(note));
-                }
-                let row = h_flex()
+            for r in out {
+                let mut row = h_flex()
                     .w_full()
                     .items_center()
-                    .gap_2()
-                    .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
+                    .gap(px(10.0 * z))
+                    .px(px(10.0 * z))
+                    .py(px(8.0 * z))
+                    .rounded(px(8.0))
                     .bg(p.tile_bg)
-                    .child(
+                    .hover(|s| s.bg(p.hover));
+                if self.advanced {
+                    let id = r.id.clone().unwrap_or_default();
+                    let id2 = id.clone();
+                    let view2 = view.clone();
+                    let is_checked = self.checked.contains(&id) && !r.running;
+                    row = row.child(
                         Checkbox::new(ElementId::Name(format!("chk-{id}").into()))
-                            .checked(is_checked && !disabled)
-                            .disabled(disabled)
+                            .checked(is_checked)
+                            .disabled(busy || r.running)
                             .on_click(move |&val, _window, cx| {
                                 view2.update(cx, |this, cx| {
                                     this.set_checked(&id2, val);
                                     cx.notify();
                                 });
                             }),
-                    )
+                    );
+                } else if r.running {
+                    row = row.child(icon(ICON_ALERT, 16.0 * z, p.text_tertiary));
+                } else {
+                    row = row.child(icon(ICON_CHECK, 16.0 * z, p.accent));
+                }
+                let mut name = v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0 * z))
+                            .text_color(if r.running { p.text_secondary } else { p.text })
+                            .child(r.title.clone()),
+                    );
+                if r.running {
+                    name = name.child(
+                        div()
+                            .text_size(px(11.5 * z))
+                            .text_color(p.text_tertiary)
+                            .child(t("Open right now, skipped", "Şu an açık, atlanır")),
+                    );
+                }
+                row = row
                     .child(name)
-                    .child(div().w(px(88.)).text_right().text_color(if disabled { p.text_secondary } else { p.text }).text_size(px(12.)).child(human(f.bytes)))
-                    .child(div().w(px(100.)).text_right().text_color(p.text_tertiary).text_size(px(11.)).child(i18n::files_word(f.files)));
+                    .child(
+                        div()
+                            .w(px(88.0 * z))
+                            .flex()
+                            .justify_end()
+                            .text_size(px(12.5 * z))
+                            .text_color(p.text_secondary)
+                            .child(human(r.bytes)),
+                    );
                 rows.push(row.into_any_element());
             }
         }
-        if rows.is_empty() {
-            return v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(div().text_color(p.text_secondary).child(t("Nothing to clean was found.", "Temizlenecek bir şey bulunamadı.")))
-                .into_any_element();
+
+        if !shown_any && small_count == 0 {
+            return div().flex_1().into_any_element();
         }
-        div().id("list").flex_1().min_h(px(0.)).overflow_y_scroll().child(v_flex().w_full().gap_1().pb(px(8.)).children(rows)).into_any_element()
+        if fold && small_count > 0 {
+            let line = if i18n::tr() {
+                format!("+ {} küçük öğe ({}), toplama dahil", small_count, human(small_bytes))
+            } else if small_count == 1 {
+                format!("+ 1 small item ({}), included", human(small_bytes))
+            } else {
+                format!("+ {small_count} small items ({}), included", human(small_bytes))
+            };
+            rows.push(
+                div()
+                    .px(px(12.0))
+                    .py(px(10.0 * z))
+                    .text_size(px(12.0 * z))
+                    .text_color(p.text_tertiary)
+                    .child(line)
+                    .into_any_element(),
+            );
+        }
+
+        v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("rs-list")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(v_flex().w_full().gap(px(6.0)).p(px(10.0)).children(rows)),
+            )
+            .into_any_element()
     }
 }
 
@@ -575,110 +1240,49 @@ impl Render for Sweep {
             self.start_glass(window, cx);
         }
         let p = self.p;
+        let z = self.look.text_px / 16.0;
         let view = cx.entity();
 
-        let visible = self.visible();
-        let total_bytes: u64 = visible.iter().map(|f| f.bytes).sum();
-        let total_files: u64 = visible.iter().map(|f| f.files).sum();
-        let partial = self.scan.as_ref().is_some_and(|r| r.partial);
-        let item_count = visible.len();
-        let selected_count = visible.iter().filter(|f| self.checked.contains(&f.item.id) && f.running.is_none()).count();
-        let selected_bytes: u64 = visible.iter().filter(|f| self.checked.contains(&f.item.id) && f.running.is_none()).map(|f| f.bytes).sum();
-
-        let headline = if self.scanning {
-            t("Scanning…", "Taranıyor…").to_string()
-        } else if let Some(err) = &self.error {
-            format!("{}: {err}", t("Could not scan", "Taranamadı"))
-        } else if item_count == 0 && self.scan.is_some() {
-            t("Nothing to clean was found.", "Temizlenecek bir şey bulunamadı.").to_string()
-        } else if self.scan.is_some() {
-            if i18n::tr() {
-                format!("{} boşaltılabilir ({} dosya). Seçilen: {} ({}).", human(total_bytes), i18n::commas(total_files), selected_count, human(selected_bytes))
-            } else {
-                format!("{} can be freed in {} files. Selected: {} ({}).", human(total_bytes), i18n::commas(total_files), selected_count, human(selected_bytes))
-            }
-        } else {
-            String::new()
-        };
-
-        let scan_label = if self.scanning { t("Scanning…", "Taranıyor…") } else { t("Scan", "Tara") };
-        let clean_label = if self.cleaning {
-            t("Cleaning…", "Temizleniyor…").to_string()
-        } else if selected_count > 0 {
-            format!("{} ({selected_count})", t("Clean selected", "Seçilenleri temizle"))
-        } else {
-            t("Clean selected", "Seçilenleri temizle").to_string()
-        };
-        let can_clean = self.can_clean();
-        let busy = self.scanning || self.cleaning;
-        let on_scan = cx.listener(|this, _: &ClickEvent, _w, cx| {
-            if !this.scanning && !this.cleaning {
-                this.begin_scan(cx);
-            }
-        });
-        let on_clean = cx.listener(|this, _: &ClickEvent, _w, cx| {
-            if this.can_clean() {
-                this.confirming = true;
-                cx.notify();
-            }
-        });
-        let on_all = cx.listener(|this, _: &ClickEvent, _w, cx| {
-            this.check_all(true);
-            cx.notify();
-        });
-        let on_none = cx.listener(|this, _: &ClickEvent, _w, cx| {
-            this.check_all(false);
-            cx.notify();
-        });
-
-        let partial_note: Option<AnyElement> = (partial && !self.scanning && self.scan.is_some()).then(|| {
-            div()
-                .text_color(p.accent)
-                .text_size(px(11.))
-                .child(t("The scan hit its time limit: some items were left out.", "Tarama süre sınırına takıldı: bazı öğeler atlandı."))
-                .into_any_element()
-        });
-        let banner: Option<AnyElement> = if self.confirming { Some(self.confirm_banner(cx)) } else { None };
-        let outcome = self.outcome_card();
-        let list = self.list(view, cx);
+        let hero = self.hero(z, cx);
+        let banner: Option<AnyElement> = self.confirming.then(|| self.confirm_card(z, cx));
+        let outcome = self.outcome_card(z);
+        let has_rows = self.scan.is_some() && !self.visible().is_empty() && (self.advanced || !self.selected_founds().is_empty());
+        let tabs: Option<AnyElement> = (has_rows && !self.scanning).then(|| self.tabs_row(z, cx));
+        let list = self.list(z, view);
         let titlebar_bg = self.titlebar_bg();
         let bar_fg = p.text_secondary;
 
-        v_flex().size_full().bg(p.window_bg).text_color(p.text).track_focus(&self.focus).child(
-            TitleBar::new().bg(titlebar_bg).child(
-                h_flex()
-                    .w_full()
-                    .h(px(38.))
-                    .items_center()
-                    .gap_2()
-                    .px(px(12.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).child("RustySweep"))
-                    .child(div().text_color(bar_fg).text_size(px(11.)).child(rs_core::VERSION))
-                    .child(div().flex_1()),
-            ),
-        ).child(
-            v_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .px(px(16.))
-                .pt(px(2.))
-                .pb(px(12.))
-                .gap_2()
-                .child(
+        v_flex()
+            .size_full()
+            .bg(p.window_bg)
+            .text_color(p.text)
+            .track_focus(&self.focus)
+            .child(
+                TitleBar::new().bg(titlebar_bg).child(
                     h_flex()
                         .w_full()
+                        .h(px(38.0))
                         .items_center()
-                        .gap_2()
-                        .child(div().flex_1().text_color(p.text_secondary).text_size(px(12.)).child(headline))
-                        .child(Button::new("check-all").label(t("Check all", "Tümünü seç")).ghost().disabled(busy || self.scan.is_none()).on_click(on_all))
-                        .child(Button::new("check-none").label(t("Check none", "Seçimi kaldır")).ghost().disabled(busy || self.scan.is_none()).on_click(on_none))
-                        .child(Button::new("scan").label(scan_label).disabled(busy).on_click(on_scan))
-                        .child(Button::new("clean").label(clean_label).primary().disabled(!can_clean).on_click(on_clean)),
-                )
-                .children(partial_note)
-                .children(banner)
-                .children(outcome)
-                .child(list),
-        )
+                        .gap(px(8.0))
+                        .px(px(14.0))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).child("RustySweep"))
+                        .child(div().text_color(bar_fg).text_size(px(11.0)).child(rs_core::VERSION))
+                        .child(div().flex_1()),
+                ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .px(px(20.0))
+                    .pt(px(2.0))
+                    .pb(px(14.0))
+                    .gap(px(10.0))
+                    .child(hero)
+                    .children(outcome)
+                    .children(banner)
+                    .children(tabs)
+                    .child(list),
+            )
     }
 }

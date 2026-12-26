@@ -177,6 +177,10 @@ fn chromium_title(rel: &Path) -> String {
         ("slack", "Slack"),
         ("Slack", "Slack"),
         ("Spotify", "Spotify"),
+        ("Steam/htmlcache", "Steam"),
+        ("NVIDIA Corporation/NVIDIA App/CefCache", "NVIDIA App"),
+        ("NVIDIA Corporation/NVIDIA Overlay/CefCache", "NVIDIA Overlay"),
+        ("BurpSuite/Pre-wired-browser", "Burp Suite"),
     ];
     for (k, v) in KNOWN {
         if joined.eq_ignore_ascii_case(k) {
@@ -184,11 +188,51 @@ fn chromium_title(rel: &Path) -> String {
         }
     }
     let leaf = parts.last().cloned().unwrap_or_default();
+    // `CefCache`, `Htmlcache`, `Webcache_6613` say nothing about the program; name it after the
+    // app folder that holds them instead (skipping folders like `Saved` that say as little)
+    if is_generic_cache(&leaf) {
+        for parent in parts[..parts.len().saturating_sub(1)].iter().rev() {
+            if !is_plain_parent(parent) {
+                return name_words(parent);
+            }
+        }
+        return capitalize(&leaf);
+    }
     if leaf.eq_ignore_ascii_case("User Data") && parts.len() >= 2 {
         capitalize(&parts[parts.len() - 2])
     } else {
         capitalize(&leaf)
     }
+}
+
+fn is_generic_cache(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == "cefcache" || n == "htmlcache" || n == "cache" || n.starts_with("webcache") || n.starts_with("cache_")
+}
+
+fn is_plain_parent(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(n.as_str(), "saved" | "data" | "user data" | "default" | "cache" | "profile" | "profiles" | "local storage")
+}
+
+/// `my-app` or `my_app` as `My App`.
+fn name_words(s: &str) -> String {
+    let mut out = String::new();
+    let mut upper = true;
+    for c in s.chars() {
+        if c == '-' || c == '_' || c == ' ' || c == '.' {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
 }
 
 // ------------------------------------------------------------ Firefox family ----
@@ -217,7 +261,7 @@ fn firefox_items(roots: &Roots, items: &mut Vec<Item>) {
             }
             items.push(Item {
                 id: format!("firefox:{}", slug(&leaf)),
-                title: format!("{vendor} ({leaf})"),
+                title: vendor.clone(),
                 group: Group::Browsers,
                 dirs,
                 checked: true,
@@ -260,7 +304,7 @@ fn webview_items(roots: &Roots, items: &mut Vec<Item>) {
         let app = webview_app_name(rel);
         items.push(Item {
             id: format!("webview2:{}", slug(&rel.to_string_lossy())),
-            title: format!("{app} (WebView2)"),
+            title: webview_display(&app),
             group: Group::Apps,
             dirs,
             checked: true,
@@ -299,6 +343,48 @@ fn webview_app_name(rel: &Path) -> String {
         [first, rest @ ..] if first.eq_ignore_ascii_case("Packages") => rest.first().cloned().unwrap_or_else(|| first.clone()),
         [first, ..] => first.clone(),
     }
+}
+
+/// A WebView2 folder's package name as a person would say it: `com.epicgames.eglv2` is Epic
+/// Games, `com.example.app` is Example. The `WebView2` part is an implementation detail and is
+/// not shown.
+pub fn webview_display(raw: &str) -> String {
+    const KNOWN: &[(&str, &str)] = &[
+        ("com.epicgames.eglv2", "Epic Games"),
+        ("epic-games-launcher", "Epic Games"),
+        ("com.pais.handy", "Handy"),
+        ("heyclicky", "HeyClicky"),
+        ("com.clickyx", "Clickyx"),
+        ("com.typeshit", "Typeshit"),
+        ("com.lucy", "Lucy"),
+        ("com.nousresearch.hermes", "Hermes"),
+        ("com.noah.localllm", "LocalLLM"),
+        ("com.noah.noctraz", "Noctraz"),
+        ("com.noah.split", "Split"),
+        ("microsoft", "Microsoft"),
+        ("roblox", "Roblox"),
+        ("discord", "Discord"),
+        ("teamviewer", "TeamViewer"),
+        ("google-drivefs", "Google Drive"),
+        ("frame-rust", "Frame Rust"),
+        ("rustywallpaper", "RustyWallpaper"),
+        ("rscode", "RSCode"),
+    ];
+    let lower = raw.to_ascii_lowercase();
+    for (k, v) in KNOWN {
+        if lower.starts_with(k) {
+            return (*v).to_string();
+        }
+    }
+    let mut rest = lower.as_str();
+    if let Some((head, tail)) = rest.split_once('.')
+        && matches!(head, "com" | "org" | "io" | "net" | "app" | "dev" | "me" | "co")
+    {
+        rest = tail;
+    }
+    let first = rest.split('.').next().unwrap_or(rest);
+    let name = name_words(first);
+    if name.is_empty() { "App".into() } else { name }
 }
 
 fn recycle_items(roots: &Roots, items: &mut Vec<Item>) {
