@@ -34,7 +34,7 @@ clean, grouped, with sizes.
 
 One number, one button. The big figure is what you can free right now and **Free up space** opens
 a confirmation that names the amount, then frees it. The line under it counts the files looked at
-and how long the scan took (a couple of seconds here, on 430,000 files). The list under **Recommended** shows what
+and how long the scan took (three to four seconds here, on 430,000 files). The list under **Recommended** shows what
 that button will clean, grouped by kind, with the small things folded into one line; **All items**
 shows every cache the scan found, each with its own box, including the developer caches and the
 Recycle Bin that stay off by default.
@@ -60,8 +60,8 @@ fallback when there is no look file (English and Turkish in the window).
 
 ## Screenshots
 
-The window in rustyfiles' dark look over HyperGlass (accent `#5CA9E3`) and its light look, on a
-Windows 11 PC:
+The window in rustyfiles' dark look and its light look, both over HyperGlass (accent `#5CA9E3`),
+on a Windows 11 PC:
 
 | Dark | Light |
 |---|---|

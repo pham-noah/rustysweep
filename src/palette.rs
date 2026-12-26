@@ -99,7 +99,9 @@ impl Palette {
     }
 
     pub fn light_accent(base: u32) -> Self {
-        let accent = accent_shades(base).1;
+        // Deeper than rustyfiles' dark1 (-15%): the fill of the primary button carries white
+        // text, and on a light ground dark1 landed at about 4.1:1. -28% gives 4.6:1.
+        let accent = mix_rgb(base, 0x000000, 0.28);
         Self {
             dark: false,
             window_bg: hexa(0xF3F3F3, 0.30),
@@ -165,7 +167,19 @@ impl Palette {
         self.window_bg.a = w;
         self.content_bg.a = c;
         self.titlebar_bg.a = 0.0;
-        self.card_bg.a = 0.10 + 0.24 * v;
+        if self.dark {
+            self.card_bg.a = 0.10 + 0.24 * v;
+        } else {
+            // Light HyperGlass is a milky white frost whatever is behind it (the engine's light tint
+            // is white at 70–92 percent), so the window's own ground is already near white. Separate
+            // by shade instead of by translucency: white cards raised a step above the ground with
+            // their border and shadow, rows a quiet grey inside them rather than white on white.
+            self.card_bg = hexa(0xFFFFFF, 0.52 + 0.36 * v);
+            self.tile_bg = hexa(0x000000, 0.045);
+            self.border = hexa(0x000000, 0.10);
+            self.text_secondary = hexa(0x000000, 0.86);
+            self.text_tertiary = hexa(0x000000, 0.74);
+        }
         self
     }
 }

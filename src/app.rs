@@ -377,10 +377,11 @@ impl Sweep {
             let result = cx
                 .background_executor()
                 .spawn(async {
+                    // the reported time is the whole wait: reading the rules, finding the caches, sizing them
+                    let started = Instant::now();
                     let roots = Roots::from_env();
                     let table = rules::embedded(&roots)?;
                     let items = discover::discover(&roots, &table);
-                    let started = Instant::now();
                     let report = scan::scan(items, SCAN_BUDGET, Arc::new(RealProbe));
                     Ok::<(scan::Report, f32), String>((report, started.elapsed().as_secs_f32()))
                 })
@@ -547,7 +548,7 @@ impl Sweep {
     /// A soft fade at the foot of the list so the last row scrolls under it instead of being
     /// sliced in half by the card edge.
     fn list_fade(p: Palette) -> AnyElement {
-        let under = if p.glass { Hsla { a: 0.85, ..p.content_bg } } else { p.card_bg };
+        let under = if p.glass { Hsla { a: 0.85, ..p.card_bg } } else { p.card_bg };
         div()
             .absolute()
             .bottom_0()
@@ -1059,7 +1060,7 @@ impl Sweep {
                 .on_click(click)
                 .child(label);
             if active {
-                base.bg(Hsla { a: if p.dark { 0.16 } else { 0.10 }, ..p.text }).text_color(p.text).font_weight(FontWeight::SEMIBOLD).into_any_element()
+                base.bg(Hsla { a: if p.dark { 0.16 } else { 0.14 }, ..p.text }).text_color(p.text).font_weight(FontWeight::SEMIBOLD).into_any_element()
             } else {
                 base.text_color(p.text_secondary).hover(|s| s.text_color(p.text).bg(p.hover)).into_any_element()
             }

@@ -42,10 +42,24 @@ pub struct Item {
 
 /// Everything found under `roots`, in no particular order.
 pub fn discover(roots: &Roots, table: &[Rule]) -> Vec<Item> {
+    let timing = std::env::var_os("RUSTYSWEEP_TIMING").is_some();
+    let t = std::time::Instant::now();
+    // One walk of each root finds browsers, Firefox profiles and WebView2 folders together: they
+    // all live in the same two folders, and walking them three times over (one tree each, one
+    // after the other) cost more than sizing the caches did on a warm disk.
+    let (local, roaming) = std::thread::scope(|s| {
+        let l = s.spawn(|| walk_all(&roots.local_app_data));
+        let r = s.spawn(|| walk_all(&roots.app_data));
+        (l.join().unwrap_or_default(), r.join().unwrap_or_default())
+    });
+    if timing {
+        eprintln!("discover walk: {} ms ({} browsers, {} firefox, {} webview2)", t.elapsed().as_millis(), local.chromiums.len() + roaming.chromiums.len(), local.firefox_profiles.len(), local.webviews.len());
+    }
     let mut items = Vec::new();
-    chromium_items(roots, &mut items);
-    firefox_items(roots, &mut items);
-    webview_items(roots, &mut items);
+    chromium_items(&roots.local_app_data, &local, &mut items);
+    chromium_items(&roots.app_data, &roaming, &mut items);
+    firefox_items(&local, &roaming, &mut items);
+    webview_items(&roots.local_app_data, &local, &mut items);
     rule_items(roots, table, &mut items);
     recycle_items(roots, &mut items);
     items
@@ -55,32 +69,57 @@ pub fn discover(roots: &Roots, table: &[Rule]) -> Vec<Item> {
 /// WebView2 folder, and only cost time.
 const NO_DESCEND: &[&str] = &["Temp", "uv", "pip", "go-build", "npm-cache", "pnpm", "Yarn", "NuGet", "Packages", "node_modules", "Cache", "Code Cache", "GPUCache"];
 
-/// Walks `root` down to `max_depth` levels and collects the folders `pick` accepts. It never goes
-/// into an accepted folder, never into a reparse point, and never into [`NO_DESCEND`].
-fn walk_pick(root: &Path, max_depth: usize, pick: &mut dyn FnMut(&Path) -> bool) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if !root.is_dir() {
+/// What one walk of `LocalAppData` or `AppData` found: the three kinds of folder the window looks
+/// for, by depth — a Chromium user data folder up to the third level (`Local State` beside the
+/// profiles), a Firefox `Profiles` folder up to the fourth, a WebView2 `EBWebView` folder up to the
+/// fifth.
+#[derive(Default)]
+struct Found {
+    chromiums: Vec<PathBuf>,
+    firefox_profiles: Vec<PathBuf>,
+    webviews: Vec<PathBuf>,
+}
+
+const WALK_DEPTH: usize = 5;
+
+/// Walks `root` once, up to [`WALK_DEPTH`] levels, collecting all three kinds. It never goes into a
+/// matched folder, a reparse point, or [`NO_DESCEND`].
+fn walk_all(root: &Path) -> Found {
+    let mut out = Found::default();
+    if root.as_os_str().is_empty() || !root.is_dir() {
         return out;
     }
-    let mut level = vec![root.to_path_buf()];
-    for _ in 0..max_depth {
+    let mut level = vec![(root.to_path_buf(), 0usize)];
+    while !level.is_empty() {
         let mut next = Vec::new();
-        for d in level {
+        for (d, depth) in level {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
                 if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) || platform::entry_is_reparse(&e) {
                     continue;
                 }
-                if pick(&p) {
-                    out.push(p);
-                } else if !p.file_name().and_then(|n| n.to_str()).is_some_and(|n| NO_DESCEND.iter().any(|x| x.eq_ignore_ascii_case(n))) {
-                    next.push(p);
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let depth = depth + 1;
+                let eb = name.eq_ignore_ascii_case("EBWebView");
+                // A WebView2 user data folder holds `Local State` too: it is listed as WebView2, not again as an app
+                let mut matched = false;
+                if depth <= 3 && !eb && p.join("Local State").is_file() {
+                    out.chromiums.push(p.clone());
+                    matched = true;
+                }
+                if depth <= 4 && name == "Profiles" {
+                    out.firefox_profiles.push(p.clone());
+                    matched = true;
+                }
+                if eb {
+                    out.webviews.push(p.clone());
+                    matched = true;
+                }
+                if !matched && depth < WALK_DEPTH && !NO_DESCEND.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+                    next.push((p, depth));
                 }
             }
-        }
-        if next.is_empty() {
-            break;
         }
         level = next;
     }
@@ -94,31 +133,25 @@ fn child_dir(parent: &Path, name: &str) -> Option<PathBuf> {
 
 // ------------------------------------------------------------ Chromium family ----
 
-fn chromium_items(roots: &Roots, items: &mut Vec<Item>) {
-    for root in [&roots.local_app_data, &roots.app_data] {
-        if root.as_os_str().is_empty() {
+fn chromium_items(root: &Path, found: &Found, items: &mut Vec<Item>) {
+    if root.as_os_str().is_empty() {
+        return;
+    }
+    for data in &found.chromiums {
+        let dirs = chromium_cache_dirs(data);
+        if dirs.is_empty() {
             continue;
         }
-        // A WebView2 user data folder holds `Local State` too and webview_items finds it; leave it to them
-        let data_dirs = walk_pick(root, 3, &mut |d| {
-            d.join("Local State").is_file() && !d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("EBWebView"))
+        let rel = data.strip_prefix(root).unwrap_or(data);
+        let group = if rel.components().any(|c| c.as_os_str() == "User Data") { Group::Browsers } else { Group::Apps };
+        items.push(Item {
+            id: format!("chromium:{}", slug(&rel.to_string_lossy())),
+            title: chromium_title(rel),
+            group,
+            dirs,
+            checked: true,
+            markers: vec![data.join("lockfile")],
         });
-        for data in data_dirs {
-            let dirs = chromium_cache_dirs(&data);
-            if dirs.is_empty() {
-                continue;
-            }
-            let rel = data.strip_prefix(root).unwrap_or(&data);
-            let group = if rel.components().any(|c| c.as_os_str() == "User Data") { Group::Browsers } else { Group::Apps };
-            items.push(Item {
-                id: format!("chromium:{}", slug(&rel.to_string_lossy())),
-                title: chromium_title(rel),
-                group,
-                dirs,
-                checked: true,
-                markers: vec![data.join("lockfile")],
-            });
-        }
     }
 }
 
@@ -237,14 +270,10 @@ fn name_words(s: &str) -> String {
 
 // ------------------------------------------------------------ Firefox family ----
 
-fn firefox_items(roots: &Roots, items: &mut Vec<Item>) {
-    let named = |d: &Path| d.file_name().and_then(|n| n.to_str()) == Some("Profiles");
-    let local = walk_pick(&roots.local_app_data, 4, &mut { let f = named; f });
-    let roaming = walk_pick(&roots.app_data, 4, &mut { let f = named; f });
-
-    for profs in local {
+fn firefox_items(local: &Found, roaming: &Found, items: &mut Vec<Item>) {
+    for profs in &local.firefox_profiles {
         let vendor = profs.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Firefox".into());
-        let Ok(rd) = std::fs::read_dir(&profs) else { continue };
+        let Ok(rd) = std::fs::read_dir(profs) else { continue };
         for e in rd.flatten() {
             let p = e.path();
             if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) || platform::is_reparse(&p) {
@@ -256,7 +285,7 @@ fn firefox_items(roots: &Roots, items: &mut Vec<Item>) {
             }
             let leaf = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let mut markers = vec![p.join("parent.lock")];
-            for rp in &roaming {
+            for rp in &roaming.firefox_profiles {
                 markers.push(rp.join(&leaf).join("parent.lock"));
             }
             items.push(Item {
@@ -273,12 +302,11 @@ fn firefox_items(roots: &Roots, items: &mut Vec<Item>) {
 
 // ------------------------------------------------------------------ WebView2 ----
 
-fn webview_items(roots: &Roots, items: &mut Vec<Item>) {
-    if roots.local_app_data.as_os_str().is_empty() {
+fn webview_items(local_root: &Path, found: &Found, items: &mut Vec<Item>) {
+    if local_root.as_os_str().is_empty() {
         return;
     }
-    let found = walk_pick(&roots.local_app_data, 5, &mut |d| d.file_name().map(|n| n.eq_ignore_ascii_case("EBWebView")).unwrap_or(false));
-    for eb in found {
+    for eb in &found.webviews {
         let mut dirs = Vec::new();
         // the shared GPU caches live at the WebView2 root
         for name in ["GPUPersistentCache", "GrShaderCache"] {
@@ -300,7 +328,7 @@ fn webview_items(roots: &Roots, items: &mut Vec<Item>) {
         if dirs.is_empty() {
             continue;
         }
-        let rel = eb.strip_prefix(&roots.local_app_data).unwrap_or(&eb);
+        let rel = eb.strip_prefix(local_root).unwrap_or(eb);
         let app = webview_app_name(rel);
         items.push(Item {
             id: format!("webview2:{}", slug(&rel.to_string_lossy())),

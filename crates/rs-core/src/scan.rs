@@ -99,9 +99,23 @@ struct Top {
     pending: AtomicUsize,
 }
 
+/// Workers run a step below normal priority, as rustyfiles' folder sizers do: the window keeps the
+/// CPU and the disk for its animation and hover effects while the sweep runs.
+#[cfg(windows)]
+fn below_normal() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+#[cfg(not(windows))]
+fn below_normal() {}
+
 fn worker_count(jobs: usize) -> usize {
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    cpus.clamp(1, MAX_WORKERS).min(jobs.max(1))
+    let cap = std::env::var("RUSTYSWEEP_WORKERS").ok().and_then(|v| v.parse().ok()).unwrap_or(MAX_WORKERS);
+    cpus.min(cap.max(1)).min(jobs.max(1))
 }
 
 /// Sizes every item. `budget` caps the whole scan; when it runs out, what was not finished is left
@@ -144,7 +158,10 @@ pub fn scan(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>) -> Re
         };
         std::thread::scope(|scope| {
             for _ in 0..n {
-                scope.spawn(|| walk(&shared, &tops, &partial, deadline));
+                scope.spawn(|| {
+                    below_normal();
+                    walk(&shared, &tops, &partial, deadline);
+                });
             }
         });
     }

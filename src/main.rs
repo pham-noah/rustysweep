@@ -125,8 +125,17 @@ fn run_scan(json_out: bool, budget: Duration) -> i32 {
             return 2;
         }
     };
+    let timing = std::env::var_os("RUSTYSWEEP_TIMING").is_some();
+    let t0 = std::time::Instant::now();
     let items = discover::discover(&roots, &table);
+    if timing {
+        eprintln!("discover: {} ms, {} items", t0.elapsed().as_millis(), items.len());
+    }
+    let t1 = std::time::Instant::now();
     let report = scan::scan(items, budget, Arc::new(RealProbe));
+    if timing {
+        eprintln!("scan: {} ms, {} items, partial={}", t1.elapsed().as_millis(), report.found.len(), report.partial);
+    }
     if json_out {
         print_json(&report);
     } else {
