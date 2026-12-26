@@ -1,5 +1,7 @@
 # RustySweep
 
+<img src="assets/rustysweep-256.png" width="112" alt="RustySweep icon">
+
 A disk cleaner for Windows and an add-on for [rustyfiles](https://github.com/gelenmedya/rustyfiles):
 it finds the space that comes back by itself and frees only that.
 
@@ -39,6 +41,14 @@ accent, font, text size, language or material change shows up without a restart.
 asked for with `"material": "glass"`; while it starts, or where it cannot run, the window keeps
 Mica, Acrylic or a solid fill. `--theme <system|light|dark|black>` and `--lang <code>` are the
 fallback when there is no look file (English and Turkish in the window).
+
+## Screenshots
+
+The window in rustyfiles' dark look (accent `#5CA9E3`) and its light look, on a Windows 11 PC:
+
+| Dark | Light |
+|---|---|
+| ![RustySweep, dark](assets/screenshot-dark.png) | ![RustySweep, light](assets/screenshot-light.png) |
 
 ## Licence
 

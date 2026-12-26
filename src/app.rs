@@ -19,7 +19,9 @@ use crate::i18n::{self, t};
 use crate::look::{self, Look, Watch};
 use crate::palette::Palette;
 
-const SCAN_BUDGET: Duration = Duration::from_secs(30);
+/// The scan stops looking after this long and says so, so a very large drive cannot hold the
+/// window in "Scanning" for minutes; on this machine a full pass takes 10 to 30 seconds.
+const SCAN_BUDGET: Duration = Duration::from_secs(60);
 
 /// What one clean did, for the summary card.
 struct Summary {
@@ -524,7 +526,7 @@ impl Sweep {
                 });
                 let view2 = view.clone();
                 let id2 = id.clone();
-                let mut name = div().flex_1().min_w(px(0.)).text_color(if disabled { p.text_tertiary } else { p.text }).text_size(px(13.)).child(title);
+                let mut name = div().flex_1().min_w(px(0.)).text_color(if disabled { p.text_secondary } else { p.text }).text_size(px(13.)).child(title);
                 if let Some(note) = running_note {
                     name = name.child(div().text_color(p.text_tertiary).text_size(px(11.)).child(note));
                 }
@@ -548,7 +550,7 @@ impl Sweep {
                             }),
                     )
                     .child(name)
-                    .child(div().w(px(88.)).text_right().text_color(if disabled { p.text_tertiary } else { p.text }).text_size(px(12.)).child(human(f.bytes)))
+                    .child(div().w(px(88.)).text_right().text_color(if disabled { p.text_secondary } else { p.text }).text_size(px(12.)).child(human(f.bytes)))
                     .child(div().w(px(100.)).text_right().text_color(p.text_tertiary).text_size(px(11.)).child(i18n::files_word(f.files)));
                 rows.push(row.into_any_element());
             }
