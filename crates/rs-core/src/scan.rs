@@ -118,20 +118,9 @@ fn worker_count(jobs: usize) -> usize {
     cpus.min(cap.max(1)).min(jobs.max(1))
 }
 
-/// Sizes already known for some cache folders, by item and by the index of the folder in
-/// `item.dirs`, from a faster source than listing them (NTFS's file table). `None` and missing
-/// entries are listed as usual. See `scan_pre`.
-pub type PreSized = Vec<Vec<Option<(u64, u64)>>>;
-
 /// Sizes every item. `budget` caps the whole scan; when it runs out, what was not finished is left
 /// out and `partial` says so.
 pub fn scan(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>) -> Report {
-    scan_pre(items, budget, probe, &[])
-}
-
-/// [`scan`], with folders whose size is already known (`pre`) taken as they are instead of being
-/// listed: only the rest of the tree is walked.
-pub fn scan_pre(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>, pre: &[Vec<Option<(u64, u64)>>]) -> Report {
     let deadline = Instant::now() + budget;
     if items.is_empty() {
         return Report { found: Vec::new(), partial: false };
@@ -145,15 +134,10 @@ pub fn scan_pre(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>, p
 
     let tops: Vec<Vec<Top>> = items
         .iter()
-        .enumerate()
-        .map(|(i, it)| {
+        .map(|it| {
             it.dirs
                 .iter()
-                .enumerate()
-                .map(|(t, _)| match pre.get(i).and_then(|v| v.get(t)).copied().flatten() {
-                    Some((bytes, files)) => Top { bytes: AtomicU64::new(bytes), files: AtomicU64::new(files), pending: AtomicUsize::new(0) },
-                    None => Top { bytes: AtomicU64::new(0), files: AtomicU64::new(0), pending: AtomicUsize::new(1) },
-                })
+                .map(|_| Top { bytes: AtomicU64::new(0), files: AtomicU64::new(0), pending: AtomicUsize::new(1) })
                 .collect()
         })
         .collect();
@@ -161,9 +145,7 @@ pub fn scan_pre(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>, p
     let mut initial = Vec::new();
     for (i, it) in items.iter().enumerate() {
         for (t, d) in it.dirs.iter().enumerate() {
-            if tops[i][t].pending.load(Ordering::Relaxed) == 1 {
-                initial.push(Job { item: i, top: t, dir: d.clone() });
-            }
+            initial.push(Job { item: i, top: t, dir: d.clone() });
         }
     }
 

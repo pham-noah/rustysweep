@@ -39,16 +39,6 @@ that button will clean, grouped by kind, with the small things folded into one l
 shows every cache the scan found, each with its own box, including the developer caches and the
 Recycle Bin that stay off by default.
 
-**Fast scan** sizes the caches from each drive's file table (NTFS's own index of names and
-sizes) instead of opening every folder: one sequential read, where the ordinary scan is tens of
-thousands of folder opens. On a spinning disk, and on volumes with millions of files, that is
-many times faster; on a fast SSD with only a few hundred thousand files the ordinary scan is
-already quick, and the line under the number always shows the time it really took. Windows asks
-for administrator rights once for it (the file table needs them); if they are not given, or the
-drive is not NTFS, the ordinary scan runs instead. Where rustyfiles' own administrator helper is
-switched on (rustyfiles Settings, Advanced), RustySweep asks that helper instead and nothing
-prompts at all.
-
 It speaks plainly: programs are named the way a person names them, a browser that is open is
 described as open with the amount closing it would free (and coming back to the window after
 closing it scans again), and the result says how much was freed and how much room the drive has
