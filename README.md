@@ -1,25 +1,105 @@
-# RustySweep
+<p align="center">
+  <img src="assets/rustysweep-256.png" width="128" alt="RustySweep">
+</p>
 
-<img src="assets/rustysweep-256.png" width="112" alt="RustySweep icon">
+<p align="center">
+  <b>A disk cleaner for Windows that only frees what comes back by itself.</b><br>
+  Browser, Electron and WebView2 caches, shader caches, temp files and package caches, found by the way
+  programs lay their folders out, never history, cookies, passwords or your own files.<br>
+  An add-on for <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a>, written in Rust.
+</p>
 
-A disk cleaner for Windows and an add-on for [rustyfiles](https://github.com/gelenmedya/rustyfiles):
-it finds the space that comes back by itself and frees only that.
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>3–4 s</h3>to scan 430,000 files<br><sub>50,000 folders, on one PC</sub></td>
+    <td align="center" width="25%"><h3>One number</h3>then one button<br><sub>Free up space, confirm, done</sub></td>
+    <td align="center" width="25%"><h3>0</h3>profile files touched<br><sub>history, cookies, passwords stay</sub></td>
+    <td align="center" width="25%"><h3>No admin</h3>rights ever asked<br><sub>runs as you, from its own folder</sub></td>
+  </tr>
+</table>
 
-- browser caches (Chromium browsers, Firefox and their forks), Electron apps, WebView2 folders
+<p align="center">
+  <a href="https://github.com/pham-noah/rustysweep/releases/latest"><img src="https://img.shields.io/github/v/release/pham-noah/rustysweep?style=for-the-badge&logo=github&color=2DD4BF" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Windows-11%20x64-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows 11 x64">
+  <img src="https://img.shields.io/badge/Rust-native-171717?style=for-the-badge&logo=rust&logoColor=white" alt="Rust">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2EA44F?style=for-the-badge" alt="MIT License"></a>
+  <a href="https://github.com/gelenmedya/rustyfiles"><img src="https://img.shields.io/badge/rustyfiles-add--on-232326?style=for-the-badge" alt="rustyfiles add-on"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/pham-noah/rustysweep/releases/latest"><img src="https://img.shields.io/badge/Get_it_in_rustyfiles-Settings_%E2%80%BA_Add--ons-2DD4BF?style=for-the-badge" alt="Install from rustyfiles Settings, Add-ons"></a>
+</p>
+
+<p align="center">
+  <img src="assets/screenshot-dark.png" alt="RustySweep over HyperGlass in rustyfiles' dark look" width="100%">
+</p>
+
+<p align="center">
+  <a href="#what-it-frees"><b>What it frees</b></a> ·
+  <a href="#screenshots"><b>Screenshots</b></a> ·
+  <a href="#safe-by-design"><b>Safe by design</b></a> ·
+  <a href="#as-a-rustyfiles-add-on"><b>Add-on</b></a> ·
+  <a href="#build-and-run"><b>Build</b></a>
+</p>
+
+## What it frees
+
+- browser caches: Chromium browsers (Chrome, Edge, Brave, Helium, …), Firefox and its forks
+- Electron apps and WebView2 folders
 - shader caches (NVIDIA, AMD, Intel, DirectX)
-- Temporary files, crash dumps, the Windows Error Reporting queue
+- Temporary files, crash dumps and the Windows Error Reporting queue
 - package caches (uv, npm, pip, cargo, Gradle, Go, NuGet, Yarn, pnpm, Electron), unchecked by default
+- the Recycle Bin stays off unless you tick it
 
-It finds programs by the way they lay their folders out, not by a list of names, and it never
-touches history, cookies, passwords, sessions or your own files. A program that is running is
-skipped whole. Links are never followed.
+Programs are found by the layout of their folders, not by a list of names, so a fork or a renamed
+build is still picked up. Sizes come from the directory listing itself (no second lookup per file),
+walked by eight threads a step below normal priority, so the window stays smooth while they run.
 
-## Status
+## Screenshots
 
-Early. The scan, the cleaner, the window, the icon and the screenshots are here, with tests. The
-add-on listing comes next.
+The window in rustyfiles' dark look and its light look, both over HyperGlass (accent `#5CA9E3`):
 
-## Build and try
+| Dark | Light |
+|---|---|
+| <img src="assets/screenshot-dark.png" alt="RustySweep, dark"> | <img src="assets/screenshot-light.png" alt="RustySweep, light"> |
+
+One number, one button. The big figure is what can be freed right now; **Free up space** asks to
+confirm the amount and then frees it. Under it the line counts what was looked at and how long the
+scan took. **Recommended** shows what the button will clean, grouped by kind with the small things
+folded into one line; **All items** shows every cache the scan found, each with its own box.
+
+Programs are named the way a person names them (Steam, NVIDIA App, Epic Games, Discord), an open
+app is described as open with the amount closing it would free, and the result says how much was
+freed and how much room the drive has now, with the clean log path for receipts.
+
+## Safe by design
+
+- Only cache folders that rules name in full are ever deleted; a protected-path check refuses
+  anything else.
+- Profile data is never touched: tests check that history, cookies, passwords and sessions are
+  byte-identical after a full clean.
+- A program that is running is skipped whole, with the amount closing it would free.
+- Links (junctions, symlinks) are never followed, so a cache that points elsewhere cannot lead the
+  cleaner out of its folder.
+- Every clean is written to `%LOCALAPPDATA%\rustysweep\clean.log`.
+
+## As a rustyfiles add-on
+
+RustySweep is listed in rustyfiles' add-on store (Settings › Add-ons): one click installs it, one
+click removes it. Installed that way it is `rustysweep.exe` with its settings in
+`%APPDATA%\rustysweep` and its clean log and `ui.log` in `%LOCALAPPDATA%\rustysweep`;
+`--uninstall` removes both folders. It does not write anything else outside the caches you asked it
+to clean, adds nothing to startup, asks for no administrator rights and sends nothing over the
+network.
+
+The window follows rustyfiles' look: `look.json` (two folders above the program, or `RUSTYFILES_LOOK`)
+is read at start and watched while the window is open, so a theme, accent, colour, font, text size,
+language or material change shows up without a restart. HyperGlass is asked for with
+`"material": "glass"` and falls back to Mica, Acrylic or a solid fill where it cannot run.
+`--theme <system|light|dark|black>` and `--lang <code>` are the fallback when there is no look file
+(English and Turkish in the window; other languages fall back to English).
+
+## Build and run
 
 ```
 cargo test
@@ -27,45 +107,8 @@ cargo run
 ```
 
 The window opens and scans straight away; nothing is deleted until you press **Free up space** and
-confirm. `rustysweep.exe --scan` is the read-only command line view: it prints what it would
-clean, grouped, with sizes.
-
-## The window
-
-One number, one button. The big figure is what you can free right now and **Free up space** opens
-a confirmation that names the amount, then frees it. The line under it counts the files looked at
-and how long the scan took (three to four seconds here, on 430,000 files). The list under **Recommended** shows what
-that button will clean, grouped by kind, with the small things folded into one line; **All items**
-shows every cache the scan found, each with its own box, including the developer caches and the
-Recycle Bin that stay off by default.
-
-It speaks plainly: programs are named the way a person names them, a browser that is open is
-described as open with the amount closing it would free (and coming back to the window after
-closing it scans again), and the result says how much was freed and how much room the drive has
-now, with the clean log path for when you want receipts. The look, colours, font, text size,
-language and material follow rustyfiles (see below).
-
-## As a rustyfiles add-on
-
-Installed from rustyfiles' add-on list, the program is `rustysweep.exe` with its settings in
-`%APPDATA%\rustysweep`, its clean log in `%LOCALAPPDATA%\rustysweep\clean.log` and a short
-`ui.log` beside it. `--uninstall` removes the settings and the log.
-
-The window follows rustyfiles' look: `look.json` two folders above the program (`RUSTYFILES_LOOK`
-when rustyfiles passes it) is read at start and watched while the window is open, so a theme,
-accent, font, text size, language or material change shows up without a restart. HyperGlass is
-asked for with `"material": "glass"`; while it starts, or where it cannot run, the window keeps
-Mica, Acrylic or a solid fill. `--theme <system|light|dark|black>` and `--lang <code>` are the
-fallback when there is no look file (English and Turkish in the window).
-
-## Screenshots
-
-The window in rustyfiles' dark look and its light look, both over HyperGlass (accent `#5CA9E3`),
-on a Windows 11 PC:
-
-| Dark | Light |
-|---|---|
-| <img src="assets/screenshot-dark.png" alt="RustySweep, dark"> | <img src="assets/screenshot-light.png" alt="RustySweep, light"> |
+confirm. `rustysweep.exe --scan` is the read-only command line view: it prints what it would clean,
+grouped, with sizes. A release zip is built by the repository's own workflow from a `vX.Y.Z` tag.
 
 ## Licence
 
