@@ -464,8 +464,34 @@ fn a_zero_budget_scan_stops_and_says_it_is_partial() {
     assert!(report.found.is_empty());
 }
 
-/// Sets a file's modification time to `days` days ago.
+/// Sets a file's creation, access and write times to `days` days ago: an old file, the way
+/// Windows leaves one after a month in Temp.
+#[cfg(windows)]
 fn backdate(path: &Path, days: u64) {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, SetFileTime};
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain(std::iter::once(0)).collect();
+    let h = unsafe { CreateFileW(wide.as_ptr(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+    assert_ne!(h, windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE, "could not open {} to backdate it", path.display());
+    let ft = |unix: u64| FILETIME { dwLowDateTime: (unix * 10_000_000) as u32, dwHighDateTime: ((unix * 10_000_000) >> 32) as u32 };
+    let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 11_644_473_600;
+    let when = ft(now_unix - days * 86_400);
+    let ok = unsafe { SetFileTime(h, &when, &when, &when) };
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+    assert_ne!(ok, 0, "could not backdate {}", path.display());
+}
+
+#[cfg(not(windows))]
+fn backdate(path: &Path, days: u64) {
+    let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    let when = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
+    f.set_modified(when).unwrap();
+}
+
+/// Sets only the write time to `days` days ago, leaving creation at now: the way a file unpacked
+/// from a zip arrives, with the date it had inside the package.
+fn backdate_write_only(path: &Path, days: u64) {
     let f = fs::OpenOptions::new().write(true).open(path).unwrap();
     let when = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
     f.set_modified(when).unwrap();
@@ -538,4 +564,31 @@ fn clean_asks_again_whether_a_program_is_running_right_before_deleting() {
     let out = clean::clean(found, &roots, &NeverOpen, None);
     assert!(out.refused.is_none(), "{:?}", out.refused);
     assert_eq!(out.freed, 347);
+}
+
+#[test]
+fn a_fresh_file_whose_write_time_came_from_a_zip_stays() {
+    // Unzipped a moment ago, but its write date is the one it had inside the package (a year
+    // old): creation says fresh, so the age rule must keep it in both the scan and the clean.
+    let f = Fixture::new("temp-zipdate");
+    let temp = f.roots().local_app_data.join("Temp");
+    let unpacked = f.put("LocalAppData/Temp/unpacked/app.bin", &[1u8; 400]);
+    let old = f.put("LocalAppData/Temp/stale.bin", &[2u8; 60]);
+    backdate_write_only(&unpacked, 365);
+    backdate(&old, 30);
+
+    let roots = f.roots();
+    let table = rules::parse(rules::EMBEDDED, &roots).unwrap();
+    let items = discover::discover(&roots, &table);
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == "rule:temp").unwrap();
+    assert_eq!(found.files, 1, "only the stale file counts");
+    assert_eq!(found.bytes, 60);
+
+    let out = clean::clean(found, &roots, &NeverOpen, None);
+    assert!(out.refused.is_none(), "{:?}", out.refused);
+    assert_eq!(out.freed, 60);
+    assert!(unpacked.is_file(), "an unpacked file created now stays, whatever its write date says");
+    assert!(temp.join("unpacked").is_dir(), "its folder stays with it");
+    assert!(!old.exists(), "the stale file goes");
 }

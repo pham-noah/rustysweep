@@ -118,6 +118,8 @@ struct Entry {
     len: u64,
     /// Last write time, seconds since the Unix epoch (0 when the listing has none).
     modified: u64,
+    /// Creation time, seconds since the Unix epoch (0 when the listing has none).
+    created: u64,
 }
 
 #[cfg(not(windows))]
@@ -126,6 +128,7 @@ struct Entry {
     is_dir: bool,
     len: u64,
     modified: u64,
+    created: u64,
 }
 
 /// What one item's scan leaves out, from its rule: files changed in the last `min_age_days`
@@ -146,8 +149,11 @@ impl Filter {
         self.keep.iter().any(|k| k.eq_ignore_ascii_case(name))
     }
 
-    fn too_new(&self, modified: u64) -> bool {
-        matches!(self.cutoff, Some(c) if modified > c)
+    /// A file is recent when either its creation or its last write time is inside the days.
+    /// A file unpacked from a zip or by an installer keeps the date it had in the package, so
+    /// its write time can be years old while it appeared in Temp a minute ago.
+    fn too_new(&self, modified: u64, created: u64) -> bool {
+        matches!(self.cutoff, Some(c) if modified.max(created) > c)
     }
 }
 
@@ -335,7 +341,7 @@ fn walk(shared: &SharedQueue, tops: &[Vec<Top>], filters: &[Filter], partial: &A
                             up: Some(Up { parent: Arc::clone(h), name: e.name.clone() }),
                         });
                     }
-                } else if !filter.too_new(e.modified) {
+                } else if !filter.too_new(e.modified, e.created) {
                     bytes += e.len;
                     files += 1;
                 }
@@ -352,7 +358,7 @@ fn walk(shared: &SharedQueue, tops: &[Vec<Top>], filters: &[Filter], partial: &A
                         continue;
                     }
                     kids.push(Job { item: job.item, top: job.top, dir: e.path.clone(), up: None });
-                } else if !filter.too_new(e.modified) {
+                } else if !filter.too_new(e.modified, e.created) {
                     bytes += e.len;
                     files += 1;
                 }
@@ -515,6 +521,7 @@ fn list_handle(h: windows_sys::Win32::Foundation::HANDLE, out: &mut Vec<Entry>) 
                     is_dir,
                     len: if is_dir { 0 } else { info.EndOfFile.max(0) as u64 },
                     modified: filetime_to_unix(info.LastWriteTime),
+                    created: filetime_to_unix(info.CreationTime),
                 });
             }
             if info.NextEntryOffset == 0 {
@@ -553,8 +560,10 @@ fn list_dir(dir: &Path, out: &mut Vec<Entry>) {
             continue;
         }
         let Ok(md) = e.metadata() else { continue };
-        let modified = md.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-        out.push(Entry { path: e.path(), is_dir: md.is_dir(), len: if md.is_dir() { 0 } else { md.len() }, modified });
+        let secs = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+        let modified = secs(md.modified());
+        let created = secs(md.created());
+        out.push(Entry { path: e.path(), is_dir: md.is_dir(), len: if md.is_dir() { 0 } else { md.len() }, modified, created });
     }
 }
 

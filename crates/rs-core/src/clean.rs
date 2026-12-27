@@ -55,13 +55,18 @@ impl Leave {
     }
 
     /// A file nobody has touched for longer than the rule's days may go; a newer one stays.
+    /// The later of creation and last write decides: a file unpacked from a zip or by an
+    /// installer keeps the write date it had in the package and can be two minutes old in Temp
+    /// while looking two years old.
     fn too_new(&self, md: &fs::Metadata) -> bool {
         let Some(cutoff) = self.cutoff else { return false };
-        match md.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()) {
-            Some(t) => t.as_secs() > cutoff,
+        let secs = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
+        let Some(modified) = secs(md.modified()) else {
             // Windows could not tell when it was last written: treat it as current, leave it
-            None => true,
-        }
+            return true;
+        };
+        let created = secs(md.created()).unwrap_or(0);
+        modified.max(created) > cutoff
     }
 }
 

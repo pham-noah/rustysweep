@@ -80,9 +80,11 @@ freed and how much room the drive has now, with the clean log path for receipts.
   byte-identical after a full clean.
 - A program that is running is skipped whole, with the amount closing it would free. The check is
   made again right before anything is deleted, so a program opened after the scan keeps its cache.
-- Temporary files go only when nothing has changed them for 7 days; a folder is removed only when
-  it is left empty, so a folder still holding a newer file stays as it is, and `rustyfiles-arsiv`
-  (rustyfiles' archive editor folder in Temp) is never counted or cleaned.
+- Temporary files go only when nothing has changed them for 7 days, judged by the later of when
+  the file was created and when it was last written (a file unpacked from a zip keeps the date it
+  had in the package); a folder is removed only when it is left empty, so a folder still holding
+  a newer file stays as it is, and `rustyfiles-arsiv` (rustyfiles' archive editor folder in Temp)
+  is never counted or cleaned.
 - Links (junctions, symlinks) are never followed, so a cache that points elsewhere cannot lead the
   cleaner out of its folder.
 - Every clean is written to `%LOCALAPPDATA%\rustysweep\clean.log`.
