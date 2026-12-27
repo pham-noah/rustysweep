@@ -15,7 +15,7 @@ use gpui_kit::*;
 use rs_core::log::Receipt;
 use rs_core::scan::{self, RealProbe};
 use rs_core::settings::{self, Settings};
-use rs_core::{Group, Roots, clean, rules};
+use rs_core::{Group, Roots, clean, mem, rules, startup};
 
 use crate::glass::{self, Glass, Poll};
 use crate::i18n::{self, t};
@@ -39,6 +39,7 @@ const ICON_CHECK: &str = "icons/circle-check.svg";
 const ICON_ALERT: &str = "icons/circle-alert.svg";
 const ICON_PAUSE: &str = "icons/circle-pause.svg";
 const ICON_SPARKLES: &str = "icons/sparkles.svg";
+const ICON_LOCK: &str = "icons/lock.svg";
 
 /// What one clean did, for the summary card.
 struct Summary {
@@ -59,6 +60,14 @@ struct Row {
     /// Every item this line stands for: one in the advanced view (the item whose box it ticks), or
     /// the items folded into this line in the simple view (which "Never clean this" covers).
     ids: Vec<String>,
+}
+
+/// Which page the window shows: the disk cleaner, what memory is doing, or what starts at sign-in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Disk,
+    Memory,
+    Startup,
 }
 
 pub struct Sweep {
@@ -88,6 +97,20 @@ pub struct Sweep {
     settings_path: PathBuf,
     /// What earlier cleans freed, added up from `clean.log`.
     receipt: Option<Receipt>,
+    /// The page on screen. Disk is the one the window opens on.
+    page: Page,
+    /// The machine's memory totals, sampled while the Memory page is open.
+    mem: Option<mem::Memory>,
+    /// Running programs by private bytes, largest first, from the latest sample.
+    procs: Vec<mem::Proc>,
+    /// Programs that have asked for more memory since the Memory page was opened.
+    growth: Vec<mem::Growth>,
+    /// Where each program stood when the Memory page opened; None until the first sample lands.
+    mem_watch: Option<mem::Watch>,
+    mem_polling: bool,
+    /// What starts at sign-in, read when the Startup page opens and after every switch.
+    startup: Option<Vec<startup::Entry>>,
+    startup_error: Option<String>,
 }
 
 pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
@@ -374,6 +397,14 @@ impl Sweep {
             settings,
             settings_path,
             receipt: None,
+            page: Page::Disk,
+            mem: None,
+            procs: Vec::new(),
+            growth: Vec::new(),
+            mem_watch: None,
+            mem_polling: false,
+            startup: None,
+            startup_error: None,
         };
         this.begin_scan(cx);
         // look.json is followed while the window is open; the file is small and this costs nothing
@@ -471,6 +502,83 @@ impl Sweep {
         if busy_programs && cooled {
             self.begin_scan(cx);
         }
+    }
+
+    // ------------------------------------------------------------------ pages ---- //
+
+    /// Switches to the Memory page and starts sampling right away. The watch starts from the
+    /// first sample after the page opens, so a program is only called growing if it grew while
+    /// the page was there to see it.
+    fn open_memory(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Memory {
+            return;
+        }
+        self.page = Page::Memory;
+        self.mem_watch = None;
+        self.growth.clear();
+        cx.notify();
+        self.poll_memory(cx);
+    }
+
+    fn poll_memory(&mut self, cx: &mut Context<Self>) {
+        if self.mem_polling {
+            return;
+        }
+        self.mem_polling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let (m, procs) = cx.background_executor().spawn(async { (mem::memory(), mem::processes()) }).await;
+                let Ok(keep) = this.update(cx, |this, cx| {
+                    if this.page != Page::Memory {
+                        this.mem_polling = false;
+                        return false;
+                    }
+                    let mut procs = procs;
+                    procs.sort_by(|a, b| b.private.cmp(&a.private));
+                    this.mem = Some(m);
+                    match this.mem_watch.as_mut() {
+                        Some(w) => this.growth = w.observe(&procs),
+                        None => {
+                            this.growth.clear();
+                            this.mem_watch = Some(mem::Watch::new(&procs));
+                        }
+                    }
+                    this.procs = procs;
+                    cx.notify();
+                    true
+                }) else {
+                    break;
+                };
+                if !keep {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(2000)).await;
+            }
+        })
+        .detach();
+    }
+
+    fn open_startup(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Startup {
+            return;
+        }
+        self.page = Page::Startup;
+        self.startup_error = None;
+        self.reload_startup();
+        cx.notify();
+    }
+
+    fn reload_startup(&mut self) {
+        self.startup = Some(startup::list());
+    }
+
+    /// Switches one of your own entries the way Task Manager does. The list is read again from
+    /// disk afterwards, so what shows is what Windows now has, whatever the write returned.
+    fn toggle_startup(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        let Some(entry) = self.startup.as_ref().and_then(|l| l.iter().find(|e| startup::id_of(e) == id)).cloned() else { return };
+        self.startup_error = startup::set_enabled(&entry, on).err();
+        self.reload_startup();
+        cx.notify();
     }
 
     fn set_checked(&mut self, id: &str, on: bool) {
@@ -1183,6 +1291,367 @@ impl Sweep {
         )
     }
 
+    fn page_nav(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        let on_disk = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.page = Page::Disk;
+            cx.notify();
+        });
+        let on_memory = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_memory(cx));
+        let on_startup = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_startup(cx));
+        let tab = |id: &'static str, label: &'static str, active: bool, click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| -> AnyElement {
+            let base = div()
+                .id(ElementId::Name(id.into()))
+                .h(px(28.0 * z))
+                .px(px(12.0 * z))
+                .flex()
+                .items_center()
+                .rounded(px(6.0))
+                .text_size(px(12.5 * z))
+                .cursor_pointer()
+                .tab_index(0)
+                .on_click(click)
+                .child(label);
+            if active {
+                base.bg(Hsla { a: if p.dark { 0.16 } else { 0.14 }, ..p.text }).text_color(p.text).font_weight(FontWeight::SEMIBOLD).into_any_element()
+            } else {
+                base.text_color(p.text_secondary).hover(|s| s.text_color(p.text).bg(p.hover)).into_any_element()
+            }
+        };
+        let seg = h_flex()
+            .gap(px(2.0))
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(p.hover)
+            .border_1()
+            .border_color(p.border)
+            .child(tab("rs-page-disk", t("Disk", "Disk", "Datenträger", "Disco"), self.page == Page::Disk, Box::new(on_disk)))
+            .child(tab("rs-page-memory", t("Memory", "Bellek", "Arbeitsspeicher", "Memoria"), self.page == Page::Memory, Box::new(on_memory)))
+            .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio"), self.page == Page::Startup, Box::new(on_startup)));
+        h_flex().w_full().items_center().child(seg).child(div().flex_1()).into_any_element()
+    }
+
+    /// The Memory page: one bar for where the RAM stands right now, then the programs that have
+    /// asked for the most. Read-only, sampled every two seconds while the page is open.
+    fn memory_page(&self, z: f32) -> AnyElement {
+        let p = self.p;
+        let Some(m) = self.mem else {
+            return v_flex()
+                .flex_1()
+                .w_full()
+                .rounded(px(12.0))
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(p.border)
+                .px(px(18.0 * z))
+                .py(px(14.0 * z))
+                .child(
+                    div()
+                        .text_size(px(13.0 * z))
+                        .text_color(p.text_secondary)
+                        .child(t("Reading memory…", "Bellek okunuyor…", "Arbeitsspeicher wird gelesen…", "Leyendo la memoria…")),
+                )
+                .into_any_element();
+        };
+        let cached_color = Hsla { a: 0.38, ..p.text };
+        let total = m.total.max(1) as f32;
+        let seg = |bytes: u64, color: Hsla| div().h_full().w(relative((bytes as f32 / total).clamp(0.0, 1.0))).bg(color);
+        let mut bar = h_flex().w_full().h(px(10.0 * z)).rounded(px(5.0)).overflow_hidden().bg(Hsla { a: 0.10, ..p.text });
+        if m.in_use > 0 {
+            bar = bar.child(seg(m.in_use, p.accent));
+        }
+        if m.cached > 0 {
+            bar = bar.child(seg(m.cached, cached_color));
+        }
+        let dot = |c: Hsla| div().w(px(8.0 * z)).h(px(8.0 * z)).rounded(px(4.0)).bg(c);
+        let legend_item = |c: Hsla, label: &'static str, value: String| {
+            h_flex()
+                .items_center()
+                .gap(px(6.0 * z))
+                .child(dot(c))
+                .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(label))
+                .child(div().text_size(px(12.5 * z)).text_color(p.text).child(value))
+        };
+        let top = v_flex()
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .px(px(18.0 * z))
+            .py(px(14.0 * z))
+            .gap(px(10.0 * z))
+            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_end()
+                    .gap(px(8.0 * z))
+                    .child(div().text_size(px(34.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(human(m.in_use)))
+                    .child(
+                        div()
+                            .pb(px(5.0 * z))
+                            .text_size(px(14.0 * z))
+                            .text_color(p.text_secondary)
+                            .child(i18n::in_use_of(&human(m.total))),
+                    ),
+            )
+            .child(bar)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(16.0 * z))
+                    .child(legend_item(p.accent, t("In use", "Kullanımda", "In Benutzung", "En uso"), human(m.in_use)))
+                    .child(legend_item(cached_color, t("Cached", "Önbellekte", "Zwischengespeichert", "En caché"), human(m.cached)))
+                    .child(legend_item(Hsla { a: 0.22, ..p.text }, t("Free", "Boş", "Frei", "Libre"), human(m.free))),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(16.0 * z))
+                    .child(
+                        div()
+                            .text_size(px(11.5 * z))
+                            .text_color(p.text_tertiary)
+                            .child(i18n::committed(&human(m.commit), &human(m.commit_limit))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5 * z))
+                            .text_color(p.text_tertiary)
+                            .child(i18n::pools(&human(m.paged_pool), &human(m.nonpaged_pool))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5 * z))
+                    .text_color(p.text_tertiary)
+                    .child(t(
+                        "Cached memory holds files that were already read. Windows frees it when something needs the room.",
+                        "Önbellekteki bellek daha önce okunmuş dosyaları tutar. Bir şey yer isteyince Windows bunu serbest bırakır.",
+                        "Zwischengespeicherter Speicher hält bereits gelesene Dateien. Windows gibt ihn frei, wenn etwas Platz braucht.",
+                        "La memoria en caché guarda archivos ya leídos. Windows la libera cuando algo necesita el espacio.",
+                    )),
+            );
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for pr in self.procs.iter().take(14) {
+            let grown = self.growth.iter().find(|g| g.pid == pr.pid && g.name == pr.name).map(|g| g.to - g.from);
+            let mut row = h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(10.0 * z))
+                .px(px(10.0 * z))
+                .py(px(6.0 * z))
+                .min_h(px(38.0 * z))
+                .rounded(px(8.0))
+                .bg(p.tile_bg)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(1.0))
+                        .child(div().text_size(px(13.0 * z)).text_color(p.text).whitespace_nowrap().child(pr.name.clone()))
+                        .child(div().text_size(px(11.0 * z)).text_color(p.text_tertiary).child(format!("pid {}", pr.pid))),
+                );
+            if let Some(delta) = grown {
+                row = row.child(
+                    div()
+                        .h(px(22.0 * z))
+                        .px(px(7.0 * z))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.0))
+                        .bg(Hsla { a: 0.14, ..p.accent })
+                        .text_color(p.accent)
+                        .text_size(px(11.5 * z))
+                        .whitespace_nowrap()
+                        .child(i18n::growth_chip(&human(delta))),
+                );
+            }
+            row = row.child(
+                div()
+                    .w(px(84.0 * z))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(12.5 * z))
+                    .text_color(p.text_secondary)
+                    .child(human(pr.private)),
+            );
+            rows.push(row.into_any_element());
+        }
+        let list_card = v_flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .when(p.glass, |d| d.shadow_lg().child(Self::glass_edge(p)))
+            .relative()
+            .overflow_hidden()
+            .child(
+                div()
+                    .px(px(14.0 * z))
+                    .pt(px(12.0 * z))
+                    .pb(px(2.0 * z))
+                    .text_size(px(11.5 * z))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_secondary)
+                    .child(t(
+                        "Biggest programs right now",
+                        "Şu an en çok bellek kullananlar",
+                        "Größte Programme gerade jetzt",
+                        "Programas más grandes ahora mismo",
+                    )),
+            )
+            .child(
+                div().id("rs-procs").flex_1().min_h(px(0.0)).overflow_y_scroll().child(
+                    v_flex().w_full().gap(px(6.0)).px(px(10.0)).pt(px(8.0)).pb(px(20.0)).children(rows),
+                ),
+            )
+            .child(Self::list_fade(p));
+
+        v_flex().flex_1().min_h(px(0.0)).gap(px(10.0)).child(top).child(list_card).into_any_element()
+    }
+
+    /// The Startup page: what Windows starts at sign-in, with a switch for your own entries that
+    /// writes exactly what Task Manager writes.
+    fn startup_page(&self, z: f32, view: Entity<Self>) -> AnyElement {
+        let p = self.p;
+        let entries: Vec<startup::Entry> = self.startup.clone().unwrap_or_default();
+        let on = entries.iter().filter(|e| e.enabled).count();
+        let head = if entries.is_empty() {
+            t(
+                "Nothing starts on its own",
+                "Kendiliğinden başlayan bir şey yok",
+                "Nichts startet von selbst",
+                "Nada se inicia solo",
+            )
+            .to_string()
+        } else {
+            i18n::startup_count(on, entries.len())
+        };
+        let mut card = v_flex()
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .px(px(18.0 * z))
+            .py(px(14.0 * z))
+            .gap(px(6.0 * z))
+            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
+            .child(div().text_size(px(20.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(head))
+            .child(
+                div()
+                    .text_size(px(11.5 * z))
+                    .text_color(p.text_tertiary)
+                    .child(t(
+                        "Your own entries switch off here and stay in the list. Entries for all users need an administrator.",
+                        "Kendi girdilerini buradan kapatabilirsin; listede kalırlar. Tüm kullanıcılar için olanlar yönetici ister.",
+                        "Deine eigenen Einträge lassen sich hier aus- und wieder einschalten. Einträge für alle Benutzer brauchen einen Administrator.",
+                        "Tus propias entradas se apagan aquí y siguen en la lista. Las de todos los usuarios necesitan un administrador.",
+                    )),
+            );
+        if let Some(err) = &self.startup_error {
+            card = card.child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.0 * z))
+                    .child(icon(ICON_ALERT, 14.0 * z, p.accent))
+                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(err.clone())),
+            );
+        }
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for e in entries {
+            let id = startup::id_of(&e);
+            let editable = e.source.editable();
+            let mut row = h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(10.0 * z))
+                .px(px(10.0 * z))
+                .py(px(7.0 * z))
+                .min_h(px(42.0 * z))
+                .rounded(px(8.0))
+                .bg(p.tile_bg)
+                .hover(|s| s.bg(p.hover));
+            if editable {
+                let id2 = id.clone();
+                let view2 = view.clone();
+                row = row.child(
+                    Checkbox::new(ElementId::Name(format!("startup-chk-{id}").into()))
+                        .checked(e.enabled)
+                        .on_click(move |&val, _window, cx| {
+                            view2.update(cx, |this, cx| this.toggle_startup(&id2, val, cx));
+                        }),
+                );
+            } else {
+                row = row.child(icon(ICON_LOCK, 16.0 * z, p.text_tertiary));
+            }
+            row = row.child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0 * z))
+                            .text_color(if e.enabled { p.text } else { p.text_secondary })
+                            .whitespace_nowrap()
+                            .child(e.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(11.5 * z))
+                            .text_color(p.text_tertiary)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(e.command.clone()),
+                    ),
+            );
+            if !editable {
+                row = row.child(
+                    div()
+                        .text_size(px(11.5 * z))
+                        .text_color(p.text_tertiary)
+                        .whitespace_nowrap()
+                        .child(t("Needs an administrator", "Yönetici gerekir", "Braucht Administratorrechte", "Necesita un administrador")),
+                );
+            } else if !e.enabled {
+                row = row.child(
+                    div()
+                        .text_size(px(11.5 * z))
+                        .text_color(p.text_tertiary)
+                        .whitespace_nowrap()
+                        .child(t("Off", "Kapalı", "Aus", "Apagado")),
+                );
+            }
+            rows.push(row.into_any_element());
+        }
+        let list_card = v_flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .when(p.glass, |d| d.shadow_lg().child(Self::glass_edge(p)))
+            .relative()
+            .overflow_hidden()
+            .child(
+                div().id("rs-startup").flex_1().min_h(px(0.0)).overflow_y_scroll().child(
+                    v_flex().w_full().gap(px(6.0)).px(px(10.0)).pt(px(10.0)).pb(px(20.0)).children(rows),
+                ),
+            )
+            .child(Self::list_fade(p));
+        v_flex().flex_1().min_h(px(0.0)).gap(px(10.0)).child(card).child(list_card).into_any_element()
+    }
+
     fn tabs_row(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
         let on_simple = cx.listener(|this, _: &ClickEvent, _w, cx| {
@@ -1478,15 +1947,32 @@ impl Render for Sweep {
         let z = self.look.text_px / 16.0;
         let view = cx.entity();
 
-        let hero = self.hero(z, cx);
-        let banner: Option<AnyElement> = self.confirming.then(|| self.confirm_card(z, cx));
-        let outcome = self.outcome_card(z);
-        // a cache set to "never clean this" keeps the tabs on screen: All items is the way back to it
-        let visible = self.visible();
-        let any_excluded = visible.iter().any(|f| self.settings.is_excluded(&f.item.id));
-        let has_rows = self.scan.is_some() && !visible.is_empty() && (self.advanced || !self.selected_founds().is_empty() || any_excluded);
-        let tabs: Option<AnyElement> = (has_rows && !self.scanning).then(|| self.tabs_row(z, cx));
-        let list = self.list(z, view);
+        let page_nav = self.page_nav(z, cx);
+        let content: AnyElement = match self.page {
+            Page::Disk => {
+                let hero = self.hero(z, cx);
+                let banner: Option<AnyElement> = self.confirming.then(|| self.confirm_card(z, cx));
+                let outcome = self.outcome_card(z);
+                // a cache set to "never clean this" keeps the tabs on screen: All items is the way back to it
+                let visible = self.visible();
+                let any_excluded = visible.iter().any(|f| self.settings.is_excluded(&f.item.id));
+                let has_rows = self.scan.is_some() && !visible.is_empty() && (self.advanced || !self.selected_founds().is_empty() || any_excluded);
+                let tabs: Option<AnyElement> = (has_rows && !self.scanning).then(|| self.tabs_row(z, cx));
+                let list = self.list(z, view.clone());
+                v_flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .gap(px(10.0))
+                    .child(hero)
+                    .children(outcome)
+                    .children(banner)
+                    .children(tabs)
+                    .child(list)
+                    .into_any_element()
+            }
+            Page::Memory => self.memory_page(z),
+            Page::Startup => self.startup_page(z, view.clone()),
+        };
         let titlebar_bg = self.titlebar_bg();
         let bar_fg = p.text_secondary;
 
@@ -1522,11 +2008,8 @@ impl Render for Sweep {
                     .pt(px(2.0))
                     .pb(px(14.0))
                     .gap(px(10.0))
-                    .child(hero)
-                    .children(outcome)
-                    .children(banner)
-                    .children(tabs)
-                    .child(list),
+                    .child(page_nav)
+                    .child(content),
             ),
             )
             .children(frame)

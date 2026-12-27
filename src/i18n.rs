@@ -235,6 +235,59 @@ pub fn receipt(freed_total: &str, date: &str) -> String {
     }
 }
 
+/// The memory page's headline tail: `in use of 17.1 GB`.
+pub fn in_use_of(total: &str) -> String {
+    match lang() {
+        Lang::En => format!("in use of {total}"),
+        Lang::Tr => format!("kullanımda, toplam {total}"),
+        Lang::De => format!("in Benutzung von {total}"),
+        Lang::Es => format!("en uso de {total}"),
+    }
+}
+
+/// `Committed 12.4 GB of 43.9 GB`.
+pub fn committed(used: &str, limit: &str) -> String {
+    match lang() {
+        Lang::En => format!("Committed {used} of {limit}"),
+        Lang::Tr => format!("Taahhüt edilen: {used} / {limit}"),
+        Lang::De => format!("Zugesichert: {used} von {limit}"),
+        Lang::Es => format!("Confirmado: {used} de {limit}"),
+    }
+}
+
+/// `Paged pool 921 MB, nonpaged pool 704 MB`: the two pools Windows kernel drivers allocate from.
+pub fn pools(paged: &str, nonpaged: &str) -> String {
+    match lang() {
+        Lang::En => format!("Paged pool {paged}, nonpaged pool {nonpaged}"),
+        Lang::Tr => format!("Disk belleği havuzu {paged}, disk dışı havuz {nonpaged}"),
+        Lang::De => format!("Ausgelagerter Pool {paged}, nicht ausgelagerter Pool {nonpaged}"),
+        Lang::Es => format!("Grupo paginado {paged}, grupo no paginado {nonpaged}"),
+    }
+}
+
+/// The mark on a program that has asked for `Up 1.2 GB` more since the page was opened.
+pub fn growth_chip(delta: &str) -> String {
+    match lang() {
+        Lang::En => format!("Up {delta}"),
+        Lang::Tr => format!("{delta} arttı"),
+        Lang::De => format!("{delta} mehr"),
+        Lang::Es => format!("{delta} más"),
+    }
+}
+
+/// `13 of 19 start at sign-in`: how many of the listed startup entries are on.
+pub fn startup_count(on: usize, total: usize) -> String {
+    match (lang(), on) {
+        (Lang::En, 1) => format!("1 of {total} starts at sign-in"),
+        (Lang::En, _) => format!("{on} of {total} start at sign-in"),
+        (Lang::Tr, _) => format!("{total} girdiden {on} tanesi oturum açılışında başlıyor"),
+        (Lang::De, 1) => format!("1 von {total} startet bei der Anmeldung"),
+        (Lang::De, _) => format!("{on} von {total} starten bei der Anmeldung"),
+        (Lang::Es, 1) => format!("1 de {total} se inicia al iniciar sesión"),
+        (Lang::Es, _) => format!("{on} de {total} se inician al iniciar sesión"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +345,27 @@ mod tests {
         assert_eq!(texts("tr")[5], "1.234 dosyada");
         assert_eq!(texts("de")[5], "in 1.234 Dateien");
         assert_eq!(texts("es")[5], "en 1,234 archivos");
+        set_language(None);
+    }
+
+    #[test]
+    fn the_memory_and_startup_sentences_are_translated_and_say_the_numbers() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        set_language(Some("en"));
+        assert_eq!(in_use_of("17.1 GB"), "in use of 17.1 GB");
+        assert_eq!(growth_chip("1.2 GB"), "Up 1.2 GB");
+        assert_eq!(startup_count(13, 19), "13 of 19 start at sign-in");
+        assert_eq!(startup_count(1, 1), "1 of 1 starts at sign-in");
+        assert_eq!(committed("12.4 GB", "43.9 GB"), "Committed 12.4 GB of 43.9 GB");
+        for tag in ["tr", "de", "es"] {
+            set_language(Some(tag));
+            for got in [in_use_of("17.1 GB"), growth_chip("1.2 GB"), startup_count(13, 19), committed("12.4 GB", "43.9 GB"), pools("921 MB", "704 MB")] {
+                assert!(!got.is_empty());
+                assert!(!got.starts_with("in use") && !got.starts_with("Up "), "{tag}: {got} is still English");
+            }
+            assert!(startup_count(13, 19).contains("13") && startup_count(13, 19).contains("19"), "{tag}: numbers kept");
+            assert!(growth_chip("1.2 GB").contains("1.2 GB"), "{tag}: size kept");
+        }
         set_language(None);
     }
 }

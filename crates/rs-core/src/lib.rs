@@ -4,12 +4,14 @@
 pub mod clean;
 pub mod discover;
 pub mod log;
+pub mod mem;
 pub mod platform;
 pub mod rules;
 pub mod safety;
 pub mod scan;
 pub mod cache;
 pub mod settings;
+pub mod startup;
 pub mod sweep;
 pub mod usn;
 

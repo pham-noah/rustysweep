@@ -6,7 +6,9 @@
   <b>A disk cleaner for Windows that only frees what comes back by itself.</b><br>
   Browser, Electron and WebView2 caches, shader caches, temp files and package caches, found by the way
   programs lay their folders out, never history, cookies, passwords or your own files.<br>
-  An add-on for <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a>, written in Rust.
+  An add-on for <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a>, written in Rust.<br>
+  Beside the cleaner it has a Memory page that shows what is using RAM and which program keeps
+  asking for more, and a Startup page that switches sign-in programs the way Task Manager does.
 </p>
 
 <table align="center">
@@ -70,6 +72,31 @@ past the saved position) is walked as before. What is deleted and what the resul
 come from the cleaner itself. `RUSTYSWEEP_NO_CACHE=1` turns the cache off, and `--uninstall`
 removes it with the rest of the program's data.
 
+## Memory and startup
+
+Two more pages sit beside the disk cleaner, in the same window.
+
+**Memory** answers where the RAM went, read-only and without administrator rights. It shows the
+machine's totals as one bar, in use, cached and free, where in use plus cached plus free is the
+whole of physical memory, then committed memory against its limit and the two kernel pools. Under
+that, the fourteen programs asking for the most private memory, largest first. Private memory is
+what a program has committed, including what Windows has paged out; a working set only says what
+happens to be in RAM this second. The page samples every two seconds while it is open, so a
+program that keeps asking for more while you watch gets a chip with how much it has taken since
+you opened the page. It has to be up at least 64 MB and a quarter of where it started, and still
+be near its high, so a build that grew and let go again is not named. Nothing here trims a working
+set or empties the standby list: those move pages to the standby list or the page file, where the
+next click faults them straight back in. Leaving them out is the point.
+
+**Startup** lists what Windows starts when you sign in: the `Run` keys for your account, for all
+users and the 32-bit one, and the two Startup folders. Each entry has a switch that writes the
+same 12-byte `StartupApproved` stamp Task Manager writes (state byte 2 for on, 3 for off, then the
+time it was switched off). Windows reads that stamp, so a switched-off entry stays in its place,
+Task Manager and Settings show the same state, and nothing is ever deleted: flip the switch or
+use Task Manager and the entry is exactly as it was. Entries that start for every account live
+under `HKEY_LOCAL_MACHINE` and need an administrator, so they are listed with a lock and no
+switch; the rest are switched as you, with no elevation.
+
 ## Screenshots
 
 The window in rustyfiles' dark look and its light look, both over HyperGlass (accent `#5CA9E3`):
@@ -117,9 +144,9 @@ choice is remembered in `%APPDATA%\rustysweep\settings.json` until **Clean it ag
 RustySweep is listed in rustyfiles' add-on store (Settings › Add-ons): one click installs it, one
 click removes it. Installed that way it is `rustysweep.exe` with its settings in
 `%APPDATA%\rustysweep` and its clean log and `ui.log` in `%LOCALAPPDATA%\rustysweep`;
-`--uninstall` removes both folders. It does not write anything else outside the caches you asked it
-to clean, adds nothing to startup, asks for no administrator rights and sends nothing over the
-network.
+`--uninstall` removes both folders. It adds nothing to startup, asks for no administrator rights
+and sends nothing over the network; besides its own folders and the caches you asked it to clean,
+the only thing it writes is the on/off stamp you set on a startup entry yourself.
 
 The window follows rustyfiles' look: `look.json` (two folders above the program, or `RUSTYFILES_LOOK`)
 is read at start and watched while the window is open, so a theme, accent, colour, font, text size,
