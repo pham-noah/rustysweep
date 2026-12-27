@@ -56,6 +56,14 @@ Programs are found by the layout of their folders, not by a list of names, so a 
 build is still picked up. Sizes come from the directory listing itself (no second lookup per file),
 walked by eight threads a step below normal priority, so the window stays smooth while they run.
 
+A repeat scan keeps what the last one saw in each cache folder
+(`%LOCALAPPDATA%\rustysweep\sizecache.bin`) and trusts a folder's remembered number again only
+while its own last-write time is unchanged; folders that moved are listed again. A file rewritten
+in place does not move a folder's time, so that folder can read one size behind until something in
+it is added or removed; what is deleted and what the result reports always come from the cleaner
+itself. `RUSTYSWEEP_NO_CACHE=1` turns the cache off, and `--uninstall` removes it with the rest of
+the program's data.
+
 ## Screenshots
 
 The window in rustyfiles' dark look and its light look, both over HyperGlass (accent `#5CA9E3`):

@@ -139,9 +139,16 @@ fn run_scan(json_out: bool, budget: Duration) -> i32 {
         eprintln!("discover: {} ms, {} items", t0.elapsed().as_millis(), items.len());
     }
     let t1 = std::time::Instant::now();
-    let report = scan::scan(items, budget, Arc::new(RealProbe));
+    let report = scan::scan_with_cache(items, budget, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
     if timing {
-        eprintln!("scan: {} ms, {} items, partial={}", t1.elapsed().as_millis(), report.found.len(), report.partial);
+        eprintln!(
+            "scan: {} ms, {} items, partial={}, folders from cache={}, listed={}",
+            t1.elapsed().as_millis(),
+            report.found.len(),
+            report.partial,
+            report.cached_dirs,
+            report.listed_dirs
+        );
     }
     if json_out {
         print_json(&report);

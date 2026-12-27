@@ -8,6 +8,7 @@ pub mod platform;
 pub mod rules;
 pub mod safety;
 pub mod scan;
+pub mod cache;
 pub mod settings;
 
 use std::path::PathBuf;

@@ -711,3 +711,49 @@ fn a_fresh_file_whose_write_time_came_from_a_zip_stays() {
     assert!(temp.join("unpacked").is_dir(), "its folder stays with it");
     assert!(!old.exists(), "the stale file goes");
 }
+
+#[test]
+fn a_repeat_scan_serves_an_unchanged_folder_from_the_cache_and_lists_only_what_moved() {
+    let f = Fixture::new("size-cache");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let brave = find(&items, "chromium:").clone();
+    let cache_path = rs_core::cache::path_for(&roots);
+    let bytes_of = |r: &scan::Report| r.found.iter().find(|x| x.item.id == brave.id).unwrap().bytes;
+    let total = 100 + 200 + 40 + 7;
+
+    // nothing remembered yet: every folder is listed, and the cache file is left for the next scan
+    let cold = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
+    assert_eq!(bytes_of(&cold), total);
+    assert_eq!((cold.cached_dirs, cold.listed_dirs > 0), (0, true), "a cold scan lists every folder");
+    assert!(cache_path.is_file(), "the cache file is written after a whole scan");
+
+    // nothing touched: the same numbers without listing a single folder
+    let warm = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
+    assert_eq!(bytes_of(&warm), total);
+    assert!(warm.cached_dirs > 0 && warm.listed_dirs == 0, "cached={} listed={}", warm.cached_dirs, warm.listed_dirs);
+
+    // a file rewritten in place moves no folder time, so the repeat scan trusts the number it
+    // remembered: the number is behind, and the next changed folder is what corrects it
+    fs::write(f.path(&format!("{BRAVE}/Default/Cache/Cache_Data/a")), &[1u8; 400]).unwrap();
+    let stale = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
+    assert_eq!(bytes_of(&stale), total, "an in-place rewrite moves no folder time, so the cached number stands");
+
+    // a file added to that folder moves its time: it is listed again, the folders around it are not
+    f.put(&format!("{BRAVE}/Default/Cache/Cache_Data/c"), &[5u8; 25]);
+    let fresh = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
+    assert_eq!(bytes_of(&fresh), 400 + 25 + 200 + 40 + 7);
+    assert!(fresh.cached_dirs >= 4, "cached={} listed={}", fresh.cached_dirs, fresh.listed_dirs);
+    assert!(fresh.listed_dirs >= 1, "the changed folder is listed again");
+
+    // an item with an age filter is never served from the cache: its totals depend on the clock
+    let table = rules::parse("[[rule]]\nid = \"aged\"\ngroup = \"dev\"\ntitle = \"Aged\"\npath = '%LOCALAPPDATA%\\Aged'\nmin_age_days = 7\n", &roots).unwrap();
+    f.put("LocalAppData/Aged/old.bin", &[9u8; 80]);
+    // the fixture's Brave profile is found again beside it; only the rule's item is asked about here
+    let aged: Vec<Item> = vec![find(&discover::discover(&roots, &table), "rule:aged").clone()];
+    let mut cache = rs_core::cache::SizeCache::load(&cache_path);
+    let first = scan::scan_cached(aged.clone(), BUDGET, Arc::new(NeverOpen), Some(&mut cache));
+    let second = scan::scan_cached(aged, BUDGET, Arc::new(NeverOpen), Some(&mut cache));
+    assert_eq!((first.found.len(), first.cached_dirs, second.cached_dirs), (1, 0, 0), "the age-filtered item is listed both times");
+}
