@@ -545,6 +545,112 @@ impl Sweep {
             .into_any_element()
     }
 
+    /// While a scan runs, a light runs round the rim of the window itself — clockwise, top edge
+    /// first — drawn over everything, so the whole window is what says it is busy. Each edge is a
+    /// faint line of its own colour with the travelling piece on top of it.
+    fn scan_frame(p: Palette) -> AnyElement {
+        let a = p.accent;
+        let soft = Hsla { a: 0.16, ..a };
+        let none = Hsla { a: 0.0, ..a };
+        const SEG: f32 = 0.26;
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .with_animation("rs-scan-frame", Animation::new(Duration::from_millis(1500)).repeat(), move |el, delta| {
+                let pos = delta * 4.0;
+                // how bright edge `i` is, and where along it the piece sits (0..1, a little off either end)
+                let shade = |i: f32| -> (f32, f32) {
+                    let local = pos - i;
+                    let alpha = if local < -0.15 || local > 1.15 {
+                        0.0
+                    } else if local < 0.0 {
+                        1.0 + local / 0.15
+                    } else if local > 1.0 {
+                        1.0 - (local - 1.0) / 0.15
+                    } else {
+                        1.0
+                    };
+                    (local.clamp(-SEG, 1.0), alpha.clamp(0.0, 1.0) * 0.92)
+                };
+                let (t, ta) = shade(0.0);
+                let (r, ra) = shade(1.0);
+                let (b, ba) = shade(2.0);
+                let (l, la) = shade(3.0);
+                let top = div()
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .h(px(2.0))
+                    .bg(soft)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(0.))
+                            .h_full()
+                            .w(relative(SEG))
+                            .left(relative(t))
+                            .bg(linear_gradient(90., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: ta, ..a }, 1.))),
+                    );
+                let right = div()
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .w(px(2.0))
+                    .bg(soft)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(0.))
+                            .w_full()
+                            .h(relative(SEG))
+                            .top(relative(r))
+                            .bg(linear_gradient(180., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: ra, ..a }, 1.))),
+                    );
+                let bottom = div()
+                    .absolute()
+                    .bottom(px(0.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .h(px(2.0))
+                    .bg(soft)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(0.))
+                            .h_full()
+                            .w(relative(SEG))
+                            .right(relative(b))
+                            .bg(linear_gradient(270., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: ba, ..a }, 1.))),
+                    );
+                let left = div()
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .bottom(px(0.))
+                    .w(px(2.0))
+                    .bg(soft)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .w_full()
+                            .h(relative(SEG))
+                            .bottom(relative(l))
+                            .bg(linear_gradient(0., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: la, ..a }, 1.))),
+                    );
+                el.child(top).child(right).child(bottom).child(left)
+            })
+            .into_any_element()
+    }
+
     /// A soft fade at the foot of the list so the last row scrolls under it instead of being
     /// sliced in half by the card edge.
     fn list_fade(p: Palette) -> AnyElement {
@@ -658,16 +764,6 @@ impl Sweep {
         });
 
         if self.scanning {
-            let track = div().w_full().h(px(4.0)).rounded_full().bg(p.border).overflow_hidden().child(
-                div()
-                    .h_full()
-                    .w(relative(0.28))
-                    .rounded_full()
-                    .bg(p.accent)
-                    .with_animation("rs-scan-bar", Animation::new(Duration::from_millis(1300)).repeat(), |el, delta| {
-                        el.left(relative(delta * 1.28 - 0.28))
-                    }),
-            );
             return card
                 .child(
                     div()
@@ -682,7 +778,6 @@ impl Sweep {
                         .text_color(p.text_secondary)
                         .child(t("Looking for caches that come back by themselves.", "Kendiliğinden geri gelen önbellekler aranıyor.")),
                 )
-                .child(track)
                 .into_any_element();
         }
 
@@ -1310,7 +1405,12 @@ impl Render for Sweep {
         let titlebar_bg = self.titlebar_bg();
         let bar_fg = p.text_secondary;
 
-        v_flex()
+        let frame: Option<AnyElement> = self.scanning.then(|| Self::scan_frame(p));
+        div()
+            .relative()
+            .size_full()
+            .child(
+                v_flex()
             .size_full()
             .bg(p.window_bg)
             .text_color(p.text)
@@ -1342,6 +1442,8 @@ impl Render for Sweep {
                     .children(banner)
                     .children(tabs)
                     .child(list),
+            ),
             )
+            .children(frame)
     }
 }
