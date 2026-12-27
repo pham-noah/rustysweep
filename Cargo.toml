@@ -15,7 +15,7 @@ toml = "0.8"
 
 [package]
 name = "rustysweep"
-version = "0.1.2"
+version = "0.1.4"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
