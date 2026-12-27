@@ -1,57 +1,91 @@
-//! The window's strings: English, and Turkish when look.json or `--lang` asks for it. Item titles
-//! and group names from `rs-core` stay English.
+//! The window's strings: English, Turkish, German and Spanish, chosen by look.json's `language`
+//! or `--lang`. Item titles and group names from `rs-core` stay English unless the table here
+//! names them; program names (Firefox, Brave, Discord) are never translated.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-static TURKISH: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lang {
+    En,
+    Tr,
+    De,
+    Es,
+}
 
-/// `tr`, `tr-TR` and anything starting with those switch the window to Turkish.
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+/// `tr` (or `tr-TR`) switches the window to Turkish, `de` to German, `es` to Spanish; anything
+/// else is English.
 pub fn set_language(lang: Option<&str>) {
-    let tr = lang.map(|l| l.trim().to_ascii_lowercase().starts_with("tr")).unwrap_or(false);
-    TURKISH.store(tr, Ordering::Relaxed);
+    let l = match lang.map(|l| l.trim().to_ascii_lowercase()) {
+        Some(s) if s.starts_with("tr") => Lang::Tr,
+        Some(s) if s.starts_with("de") => Lang::De,
+        Some(s) if s.starts_with("es") => Lang::Es,
+        _ => Lang::En,
+    };
+    LANG.store(l as u8, Ordering::Relaxed);
 }
 
-pub fn tr() -> bool {
-    TURKISH.load(Ordering::Relaxed)
+pub fn lang() -> Lang {
+    match LANG.load(Ordering::Relaxed) {
+        1 => Lang::Tr,
+        2 => Lang::De,
+        3 => Lang::Es,
+        _ => Lang::En,
+    }
 }
 
-/// English, or the Turkish text when the window speaks Turkish.
-pub fn t<'a>(en: &'a str, tr_text: &'a str) -> &'a str {
-    if tr() { tr_text } else { en }
+/// One string in the four languages the window speaks, in the order English, Turkish, German,
+/// Spanish. Every call site names all four, so a label cannot be added in one language only.
+pub fn t(en: &'static str, tr_text: &'static str, de: &'static str, es: &'static str) -> &'static str {
+    match lang() {
+        Lang::En => en,
+        Lang::Tr => tr_text,
+        Lang::De => de,
+        Lang::Es => es,
+    }
 }
 
 pub fn group_title(en: &'static str) -> &'static str {
     match en {
-        "Browsers" => t("Browsers", "Tarayıcılar"),
-        "Applications" => t("Applications", "Uygulamalar"),
-        "Graphics" => t("Graphics", "Grafik"),
-        "Windows" => t("Windows", "Windows"),
-        "Development tools" => t("Development tools", "Geliştirme araçları"),
-        "Recycle Bin" => t("Recycle Bin", "Geri Dönüşüm Kutusu"),
+        "Browsers" => t("Browsers", "Tarayıcılar", "Browser", "Navegadores"),
+        "Applications" => t("Applications", "Uygulamalar", "Anwendungen", "Aplicaciones"),
+        "Graphics" => t("Graphics", "Grafik", "Grafik", "Gráficos"),
+        "Windows" => t("Windows", "Windows", "Windows", "Windows"),
+        "Development tools" => t("Development tools", "Geliştirme araçları", "Entwicklungswerkzeuge", "Herramientas de desarrollo"),
+        "Recycle Bin" => t("Recycle Bin", "Geri Dönüşüm Kutusu", "Papierkorb", "Papelera de reciclaje"),
         other => other,
     }
 }
 
+/// `430,956` in English and Spanish, `430.956` in Turkish and German.
 pub fn commas(n: u64) -> String {
+    let sep = match lang() {
+        Lang::Tr | Lang::De => '.',
+        Lang::En | Lang::Es => ',',
+    };
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
+            out.push(sep);
         }
         out.push(c);
     }
     out
 }
 
-/// `in 430,956 files` / `430,956 dosyada` for the line under the big number.
+/// `in 430,956 files`, `430.956 dosyada`, `in 430.956 Dateien`, `en 430.956 archivos`.
 pub fn in_files(n: u64) -> String {
-    if tr() {
-        format!("{} dosyada", commas(n))
-    } else if n == 1 {
-        "in 1 file".to_string()
-    } else {
-        format!("in {} files", commas(n))
+    let c = commas(n);
+    match lang() {
+        Lang::Tr => format!("{c} dosyada"),
+        Lang::De if n == 1 => "in 1 Datei".to_string(),
+        Lang::De => format!("in {c} Dateien"),
+        Lang::Es if n == 1 => "en 1 archivo".to_string(),
+        Lang::Es => format!("en {c} archivos"),
+        Lang::En if n == 1 => "in 1 file".to_string(),
+        Lang::En => format!("in {c} files"),
     }
 }
 
@@ -64,44 +98,200 @@ pub fn seconds(secs: f32) -> String {
     }
 }
 
-/// `scanned in 3.6 s` / `3,6 s'de tarandı`, for the line under the big number.
+/// `scanned in 3.6 s`, `3,6 s'de tarandı`, `in 3,6 s gescannt`, `analizado en 3,6 s`.
 pub fn scanned_in(secs: f32) -> String {
     let s = seconds(secs);
-    if tr() {
-        format!("{s}'de tarandı")
-    } else {
-        format!("scanned in {s}")
+    match lang() {
+        Lang::Tr => format!("{s}'de tarandı"),
+        Lang::De => format!("in {s} gescannt"),
+        Lang::Es => format!("analizado en {s}"),
+        Lang::En => format!("scanned in {s}"),
     }
 }
 
-/// Item titles from `rs-core` are English; the fixed ones the app itself names are said in
-/// Turkish too. Program names stay as they are (Firefox is Firefox).
+/// A title from `rs-core` in the window's language: the fixed ones the table names are
+/// translated (Recycle Bin gets the drive back in the parenthesis), the rest stay as they are.
 pub fn item_title(en: &str) -> String {
-    if !tr() {
-        return en.to_string();
-    }
     if let Some(rest) = en.strip_prefix("Recycle Bin (") {
-        return format!("Geri Dönüşüm Kutusu ({rest}");
+        return match lang() {
+            Lang::En => en.to_string(),
+            Lang::Tr => format!("Geri Dönüşüm Kutusu ({rest}"),
+            Lang::De => format!("Papierkorb ({rest}"),
+            Lang::Es => format!("Papelera de reciclaje ({rest}"),
+        };
     }
-    let tr_text = match en {
-        "Temporary files" => "Geçici dosyalar",
-        "Crash dumps" => "Çökme dökümleri",
-        "Windows internet cache" => "Windows internet önbelleği",
-        "DirectX shader cache" => "DirectX gölgelendirici önbelleği",
-        "uv cache" => "uv önbelleği",
-        "npm cache" => "npm önbelleği",
-        "pip cache" => "pip önbelleği",
-        "cargo registry cache" => "cargo kayıt defteri önbelleği",
-        "Gradle caches" => "Gradle önbellekleri",
-        "Go build cache" => "Go derleme önbelleği",
-        "NuGet HTTP cache" => "NuGet HTTP önbelleği",
-        "Electron download cache" => "Electron indirme önbelleği",
-        "electron-builder cache" => "electron-builder önbelleği",
-        "Dart pub cache" => "Dart pub önbelleği",
-        "VS Code C++ cache" => "VS Code C++ önbelleği",
-        "Playwright browsers" => "Playwright tarayıcıları",
-        "JetBrains IDE caches" => "JetBrains IDE önbellekleri",
-        other => other,
-    };
-    tr_text.to_string()
+    match en {
+        "Temporary files" => t("Temporary files", "Geçici dosyalar", "Temporäre Dateien", "Archivos temporales").to_string(),
+        "Crash dumps" => t("Crash dumps", "Çökme dökümleri", "Absturzabbilder", "Volcados de errores").to_string(),
+        "Windows internet cache" => t("Windows internet cache", "Windows internet önbelleği", "Windows-Internetcache", "Caché de Internet de Windows").to_string(),
+        "DirectX shader cache" => t("DirectX shader cache", "DirectX gölgelendirici önbelleği", "DirectX-Shader-Cache", "Caché de sombreadores de DirectX").to_string(),
+        "uv cache" => t("uv cache", "uv önbelleği", "uv-Cache", "Caché de uv").to_string(),
+        "npm cache" => t("npm cache", "npm önbelleği", "npm-Cache", "Caché de npm").to_string(),
+        "pip cache" => t("pip cache", "pip önbelleği", "pip-Cache", "Caché de pip").to_string(),
+        "cargo registry cache" => t("cargo registry cache", "cargo kayıt defteri önbelleği", "cargo-Registry-Cache", "Caché del registro de cargo").to_string(),
+        "Gradle caches" => t("Gradle caches", "Gradle önbellekleri", "Gradle-Caches", "Cachés de Gradle").to_string(),
+        "Go build cache" => t("Go build cache", "Go derleme önbelleği", "Go-Build-Cache", "Caché de compilación de Go").to_string(),
+        "NuGet HTTP cache" => t("NuGet HTTP cache", "NuGet HTTP önbelleği", "NuGet-HTTP-Cache", "Caché HTTP de NuGet").to_string(),
+        "Electron download cache" => t("Electron download cache", "Electron indirme önbelleği", "Electron-Download-Cache", "Caché de descargas de Electron").to_string(),
+        "electron-builder cache" => t("electron-builder cache", "electron-builder önbelleği", "electron-builder-Cache", "Caché de electron-builder").to_string(),
+        "Dart pub cache" => t("Dart pub cache", "Dart pub önbelleği", "Dart-pub-Cache", "Caché de pub de Dart").to_string(),
+        "VS Code C++ cache" => t("VS Code C++ cache", "VS Code C++ önbelleği", "VS-Code-C++-Cache", "Caché C++ de VS Code").to_string(),
+        "Playwright browsers" => t("Playwright browsers", "Playwright tarayıcıları", "Playwright-Browser", "Navegadores de Playwright").to_string(),
+        "JetBrains IDE caches" => t("JetBrains IDE caches", "JetBrains IDE önbellekleri", "JetBrains-IDE-Caches", "Cachés de JetBrains IDE").to_string(),
+        other => other.to_string(),
+    }
+}
+
+// ------------------------------------------------------------ sentences ---- //
+
+/// The word a list of two names joins with: `Brave and Helium`.
+pub fn and_word() -> &'static str {
+    t("and", "ve", "und", "y")
+}
+
+/// `Brave and 2 more` when more than three programs are open at once.
+pub fn and_more(names: &str, more: usize) -> String {
+    match lang() {
+        Lang::En => format!("{names} and {more} more"),
+        Lang::Tr => format!("{names} ve {more} diğerleri"),
+        Lang::De => format!("{names} und {more} weitere"),
+        Lang::Es => format!("{names} y {more} más"),
+    }
+}
+
+/// `Brave is open. Close it for 1.2 GB more.` (plural when several are named).
+pub fn open_hint(who: &str, one: bool, extra: &str) -> String {
+    match (lang(), one) {
+        (Lang::En, true) => format!("{who} is open. Close it for {extra} more."),
+        (Lang::En, false) => format!("{who} are open. Close them for {extra} more."),
+        (Lang::Tr, _) => format!("{who} açık. Kapatırsan {extra} daha boşalır."),
+        (Lang::De, true) => format!("{who} ist geöffnet. Schließe es für {extra} mehr."),
+        (Lang::De, false) => format!("{who} sind geöffnet. Schließe sie für {extra} mehr."),
+        (Lang::Es, true) => format!("{who} está abierto. Ciérralo para {extra} más."),
+        (Lang::Es, false) => format!("{who} están abiertos. Ciérralos para {extra} más."),
+    }
+}
+
+/// The question behind the one button: how much, from how many folders.
+pub fn confirm_ask(freed: &str, folders: usize) -> String {
+    match lang() {
+        Lang::En => format!("Free {freed} from {folders} cache folders? The folders stay. Files in use are left alone."),
+        Lang::Tr => format!("{folders} önbellek klasöründen {freed} boşaltılsın mı? Klasörler kalır. Kullanımda olan dosyalara dokunulmaz."),
+        Lang::De => format!("{freed} aus {folders} Cache-Ordnern freigeben? Die Ordner bleiben. Benutzte Dateien werden nicht angefasst."),
+        Lang::Es => format!("¿Liberar {freed} de {folders} carpetas de caché? Las carpetas se quedan. Los archivos en uso no se tocan."),
+    }
+}
+
+/// The result card's headline: `Freed 4.2 MB`.
+pub fn freed(bytes: &str) -> String {
+    match lang() {
+        Lang::En => format!("Freed {bytes}"),
+        Lang::Tr => format!("{bytes} boşaltıldı"),
+        Lang::De => format!("{bytes} freigegeben"),
+        Lang::Es => format!("{bytes} liberados"),
+    }
+}
+
+/// `C: now has 142.4 GB free.`
+pub fn drive_free(drive: &str, free: &str) -> String {
+    match lang() {
+        Lang::En => format!("{drive} now has {free} free."),
+        Lang::Tr => format!("{drive} sürücüsünde artık {free} boş."),
+        Lang::De => format!("{drive} hat jetzt {free} frei."),
+        Lang::Es => format!("{drive} ahora tiene {free} libres."),
+    }
+}
+
+/// `Picked 4.2 MB of 336.1 MB` above the list.
+pub fn picked(picked_bytes: &str, total: &str) -> String {
+    match lang() {
+        Lang::En => format!("Picked {picked_bytes} of {total}"),
+        Lang::Tr => format!("Seçilen: {picked_bytes} / {total}"),
+        Lang::De => format!("Gewählt: {picked_bytes} von {total}"),
+        Lang::Es => format!("Marcado: {picked_bytes} de {total}"),
+    }
+}
+
+/// The folded line for caches under 5 MB: `+ 3 small items (2.1 MB), included`.
+pub fn small_items(count: usize, bytes: &str) -> String {
+    match (lang(), count) {
+        (Lang::En, 1) => format!("+ 1 small item ({bytes}), included"),
+        (Lang::En, n) => format!("+ {n} small items ({bytes}), included"),
+        (Lang::Tr, n) => format!("+ {n} küçük öğe ({bytes}), toplama dahil"),
+        (Lang::De, 1) => format!("+ 1 kleiner Eintrag ({bytes}), einbezogen"),
+        (Lang::De, n) => format!("+ {n} kleine Einträge ({bytes}), einbezogen"),
+        (Lang::Es, 1) => format!("+ 1 elemento pequeño ({bytes}), incluido"),
+        (Lang::Es, n) => format!("+ {n} elementos pequeños ({bytes}), incluidos"),
+    }
+}
+
+/// What the clean log adds up to: `Freed so far: 4.2 GB in all, last clean 2026-12-27.`
+pub fn receipt(freed_total: &str, date: &str) -> String {
+    match lang() {
+        Lang::En => format!("Freed so far: {freed_total} in all, last clean {date}."),
+        Lang::Tr => format!("Şimdiye kadar {freed_total} boşaltıldı, son temizlik {date}."),
+        Lang::De => format!("Bisher freigegeben: {freed_total} insgesamt, letzte Bereinigung {date}."),
+        Lang::Es => format!("Liberado hasta ahora: {freed_total} en total, última limpieza {date}."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The language is process-wide, so the tests that change it take turns.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn the_language_tag_picks_one_of_the_four_and_anything_else_is_english() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        for (tag, want) in [
+            (Some("tr"), Lang::Tr),
+            (Some("tr-TR"), Lang::Tr),
+            (Some("de"), Lang::De),
+            (Some("de-DE"), Lang::De),
+            (Some("es"), Lang::Es),
+            (Some("es-419"), Lang::Es),
+            (Some("en"), Lang::En),
+            (Some("ja"), Lang::En),
+            (None, Lang::En),
+        ] {
+            set_language(tag);
+            assert_eq!(lang(), want, "{tag:?}");
+        }
+        set_language(None);
+    }
+
+    #[test]
+    fn every_language_has_its_own_words_for_the_same_sentence() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let texts = |tag: &str| -> [String; 6] {
+            set_language(Some(tag));
+            [
+                t("Free up space", "Yer aç", "Speicher freigeben", "Liberar espacio").to_string(),
+                freed("4.2 MB"),
+                confirm_ask("4.2 MB", 2),
+                receipt("4.2 GB", "2026-12-27"),
+                item_title("Temporary files"),
+                in_files(1234),
+            ]
+        };
+        let en = texts("en");
+        assert_eq!(en[0], "Free up space");
+        // nothing fell back to English in the other three
+        for tag in ["tr", "de", "es"] {
+            let row = texts(tag);
+            for (j, word) in row.iter().enumerate() {
+                assert_ne!(word, &en[j], "text {j} of {tag} is still English");
+            }
+        }
+        assert_eq!(texts("tr")[0], "Yer aç");
+        assert_eq!(texts("de")[0], "Speicher freigeben");
+        assert_eq!(texts("es")[0], "Liberar espacio");
+        assert_eq!(texts("tr")[5], "1.234 dosyada");
+        assert_eq!(texts("de")[5], "in 1.234 Dateien");
+        assert_eq!(texts("es")[5], "en 1,234 archivos");
+        set_language(None);
+    }
 }

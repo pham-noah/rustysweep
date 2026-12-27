@@ -112,7 +112,7 @@ is read at start and watched while the window is open, so a theme, accent, colou
 language or material change shows up without a restart. HyperGlass is asked for with
 `"material": "glass"` and falls back to Mica, Acrylic or a solid fill where it cannot run.
 `--theme <system|light|dark|black>` and `--lang <code>` are the fallback when there is no look file
-(English and Turkish in the window; other languages fall back to English).
+(English, Turkish, German and Spanish in the window; other languages fall back to English).
 
 ## Build and run
 
