@@ -39,6 +39,9 @@ log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Registry", "Win32_Storage_FileSystem"] }
+# rustyfiles' administrator helper client (reads a drive's file table for fast scans when the
+# helper is set up), and the NTFS table reader it shares
+rf-elevate = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
 
 [patch.crates-io]
 # gelenmedya's GPUI fork, the one rustyfiles and its add-ons are built on: the live glass engine

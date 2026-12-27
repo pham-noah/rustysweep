@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod fast;
 mod glass;
 mod i18n;
 mod look;
@@ -67,6 +68,14 @@ fn main() {
     if args.iter().any(|a| a == "--uninstall") {
         uninstall();
         return;
+    }
+    // the elevated half of the fast scan (see `fast`): not a command for people to type
+    if let Some(i) = args.iter().position(|a| a == "--mft-size") {
+        let (req, ans) = match (args.get(i + 1), args.get(i + 2)) {
+            (Some(r), Some(a)) => (std::path::Path::new(r), std::path::Path::new(a)),
+            _ => std::process::exit(2),
+        };
+        std::process::exit(fast::mft_size(req, ans));
     }
     if args.iter().any(|a| a == "--scan") {
         let json_out = args.iter().any(|a| a == "--json");
@@ -132,7 +141,9 @@ fn run_scan(json_out: bool, budget: Duration) -> i32 {
         eprintln!("discover: {} ms, {} items", t0.elapsed().as_millis(), items.len());
     }
     let t1 = std::time::Instant::now();
-    let report = scan::scan(items, budget, Arc::new(RealProbe));
+    // without an administrator prompt here: the file table is used when rustyfiles' helper is set up
+    let pre = fast::pre_sized(&items, false);
+    let report = scan::scan_pre(items, budget, Arc::new(RealProbe), &pre);
     if timing {
         eprintln!("scan: {} ms, {} items, partial={}", t1.elapsed().as_millis(), report.found.len(), report.partial);
     }

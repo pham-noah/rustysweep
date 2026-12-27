@@ -366,6 +366,12 @@ impl Sweep {
     }
 
     fn begin_scan(&mut self, cx: &mut Context<Self>) {
+        self.begin_scan_with(cx, false);
+    }
+
+    /// `allow_elevate`: past what the applied look allows, try the file table with Windows'
+    /// administrator prompt when rustyfiles' helper is not set up (the Fast scan button).
+    fn begin_scan_with(&mut self, cx: &mut Context<Self>, allow_elevate: bool) {
         if self.scanning || self.cleaning {
             return;
         }
@@ -376,13 +382,14 @@ impl Sweep {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async {
+                .spawn(async move {
                     // the reported time is the whole wait: reading the rules, finding the caches, sizing them
                     let started = Instant::now();
                     let roots = Roots::from_env();
                     let table = rules::embedded(&roots)?;
                     let items = discover::discover(&roots, &table);
-                    let report = scan::scan(items, SCAN_BUDGET, Arc::new(RealProbe));
+                    let pre = crate::fast::pre_sized(&items, allow_elevate);
+                    let report = scan::scan_pre(items, SCAN_BUDGET, Arc::new(RealProbe), &pre);
                     Ok::<(scan::Report, f32), String>((report, started.elapsed().as_secs_f32()))
                 })
                 .await;
@@ -756,6 +763,7 @@ impl Sweep {
             .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
 
         let on_scan = cx.listener(|this, _: &ClickEvent, _w, cx| this.begin_scan(cx));
+        let on_fast = cx.listener(|this, _: &ClickEvent, _w, cx| this.begin_scan_with(cx, true));
         let on_free = cx.listener(|this, _: &ClickEvent, _w, cx| {
             if this.can_clean() {
                 this.confirming = true;
@@ -904,6 +912,16 @@ impl Sweep {
                     .child(
                         h_flex()
                             .gap(px(8.0 * z))
+                            .child(button(
+                                "rs-fast",
+                                t("Fast scan", "Hızlı tara"),
+                                Btn::Quiet,
+                                Some(ICON_SPARKLES),
+                                !self.cleaning,
+                                z,
+                                p,
+                                on_fast,
+                            ))
                             .child(button(
                                 "rs-scan",
                                 t("Scan again", "Yeniden tara"),
