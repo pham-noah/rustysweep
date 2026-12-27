@@ -158,11 +158,14 @@ title = "electron-builder cache"
 path = '%LOCALAPPDATA%\electron-builder\Cache'
 checked = false
 
+# Only the downloaded package archive, not the whole Pub\Cache: tools installed with
+# `dart pub global activate` keep their bin stubs and global_packages beside it and are not
+# fetched again by a plain build.
 [[rule]]
 id = "pub-cache"
 group = "dev"
 title = "Dart pub cache"
-path = '%LOCALAPPDATA%\Pub\Cache'
+path = '%LOCALAPPDATA%\Pub\Cache\hosted'
 checked = false
 
 # C++ IntelliSense precompiled headers, one folder per workspace the editor opened; the extension
