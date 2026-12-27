@@ -47,6 +47,11 @@ id = "temp"
 group = "windows"
 title = "Temporary files"
 path = '%LOCALAPPDATA%\Temp'
+# Installers, updates and unpacked archives (rustyfiles opens archive files in %TEMP%) live here
+# while they are in use: only files nobody has touched for a week go, and the archive editor's
+# own folder is never touched at all.
+min_age_days = 7
+keep = ["rustyfiles-arsiv"]
 
 [[rule]]
 id = "crash-dumps"

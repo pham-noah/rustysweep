@@ -20,6 +20,14 @@ pub struct Rule {
     pub path: String,
     #[serde(default = "yes")]
     pub checked: bool,
+    /// Files changed more recently than this many days are left alone: a running installer, an
+    /// update or an unpacked archive still needs them (Temporary files says 7).
+    #[serde(default)]
+    pub min_age_days: Option<u32>,
+    /// Folder names inside the rule's folder that are never counted or cleaned (Temporary files
+    /// leaves rustyfiles' own `rustyfiles-arsiv` alone).
+    #[serde(default)]
+    pub keep: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -49,6 +57,14 @@ pub fn parse(text: &str, roots: &Roots) -> Result<Vec<Rule>, String> {
         }
         if r.title.trim().is_empty() {
             return Err(format!("rule {} has no title", r.id));
+        }
+        if r.min_age_days == Some(0) {
+            return Err(format!("rule {}: min_age_days 0 would keep nothing older than now", r.id));
+        }
+        for k in &r.keep {
+            if k.is_empty() || k.contains(['/', '\\']) {
+                return Err(format!("rule {}: keep name {k:?} is not a plain folder name", r.id));
+            }
         }
         let p = expand(&r.path, roots)?;
         if !p.is_absolute() {

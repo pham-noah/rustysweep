@@ -192,13 +192,13 @@ fn firefox_profiles_are_found_and_a_held_parent_lock_means_it_is_running() {
     assert!(report.found.iter().find(|x| x.item.id == ff.id).unwrap().running.is_none());
 
     // running: the lock is held
-    let report = scan::scan(items.clone(), BUDGET, Arc::new(OpenList(vec![lock])));
+    let report = scan::scan(items.clone(), BUDGET, Arc::new(OpenList(vec![lock.clone()])));
     let running = report.found.iter().find(|x| x.item.id == ff.id).unwrap();
     assert_eq!(running.running, Some("its lock file is held open"));
 
     // cleaning refuses the running item whole and touches nothing
     let roots = f.roots();
-    let out = clean::clean(running, &roots, None);
+    let out = clean::clean(running, &roots, &OpenList(vec![lock.clone()]), None);
     assert!(out.refused.is_some());
     assert_eq!(out.removed_files, 0);
     assert!(f.path(&format!("{prof_local}/cache2/entries/1")).is_file());
@@ -273,7 +273,7 @@ fn a_rule_path_is_found_only_when_it_exists_and_cleans_like_any_other_target() {
     let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
     let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
     assert_eq!(found.bytes, 25);
-    let out = clean::clean(found, &roots, None);
+    let out = clean::clean(found, &roots, &NeverOpen, None);
     assert!(out.refused.is_none(), "{:?}", out.refused);
     assert_eq!(out.freed, 25);
     assert!(f.path("LocalAppData/Example/Cache").is_dir(), "the cache folder itself stays");
@@ -291,7 +291,7 @@ fn a_full_clean_removes_every_cache_file_and_leaves_sensitive_files_byte_identic
 
     let log_path = f.path("logs/clean.log");
     let mut log = Log::open(&log_path).unwrap();
-    let out = clean::clean(found, &roots, Some(&mut log));
+    let out = clean::clean(found, &roots, &NeverOpen, Some(&mut log));
     drop(log);
 
     assert!(out.refused.is_none(), "{:?}", out.refused);
@@ -338,7 +338,7 @@ fn a_file_open_without_sharing_stops_only_itself_and_is_reported() {
 
     let handle = hold_exclusive(&locked);
     let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
-    let out = clean::clean(found, &roots, None);
+    let out = clean::clean(found, &roots, &NeverOpen, None);
     release(handle);
 
     assert_eq!(out.freed, 5, "only the free file counts as freed");
@@ -390,7 +390,7 @@ fn a_junction_inside_a_cache_folder_is_not_followed() {
     let items = discover::discover(&roots, &table);
     let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
     let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
-    let out = clean::clean(found, &roots, None);
+    let out = clean::clean(found, &roots, &NeverOpen, None);
 
     assert!(outside.join("keep.bin").is_file(), "nothing behind the link is touched");
     assert!(link.exists(), "the link itself is left alone");
@@ -425,9 +425,11 @@ fn protected_folders_are_refused_before_anything_is_deleted() {
         dirs: vec![f.path("Profile/Documents")],
         checked: true,
         markers: Vec::new(),
+        min_age_days: None,
+        keep: Vec::new(),
     };
     let found = scan::Found { dirs: Vec::new(), bytes: 0, files: 0, running: None, item };
-    let out = clean::clean(&found, &roots, None);
+    let out = clean::clean(&found, &roots, &NeverOpen, None);
     assert!(out.refused.is_some());
     assert_eq!(out.removed_files, 0);
     assert_eq!(fs::read(&victim).unwrap(), b"my notes");
@@ -460,4 +462,80 @@ fn a_zero_budget_scan_stops_and_says_it_is_partial() {
     let report = scan::scan(items, Duration::ZERO, Arc::new(NeverOpen));
     assert!(report.partial);
     assert!(report.found.is_empty());
+}
+
+/// Sets a file's modification time to `days` days ago.
+fn backdate(path: &Path, days: u64) {
+    let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    let when = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
+    f.set_modified(when).unwrap();
+}
+
+#[test]
+fn temporary_files_keeps_recent_files_the_archive_folder_and_folders_that_hold_them() {
+    let f = Fixture::new("temp");
+    let local = f.roots().local_app_data;
+    let temp = local.join("Temp");
+    let old_file = f.put("LocalAppData/Temp/old.bin", &[1u8; 1000]);
+    let new_file = f.put("LocalAppData/Temp/new.bin", &[2u8; 500]);
+    let old_dir_file = f.put("LocalAppData/Temp/olddir/a.bin", &[3u8; 200]);
+    let old_dir_file2 = f.put("LocalAppData/Temp/olddir/b.bin", &[4u8; 100]);
+    let mixed_old = f.put("LocalAppData/Temp/mixdir/old.bin", &[5u8; 50]);
+    let mixed_new = f.put("LocalAppData/Temp/mixdir/new.bin", &[6u8; 70]);
+    let arsiv = f.put("LocalAppData/Temp/rustyfiles-arsiv/doc.bin", &[7u8; 900]);
+    for p in [&old_file, &old_dir_file, &old_dir_file2, &mixed_old, &arsiv] {
+        backdate(p, 30);
+    }
+
+    let roots = f.roots();
+    let table = rules::parse(rules::EMBEDDED, &roots).unwrap();
+    let items = discover::discover(&roots, &table);
+    let temp_item = find(&items, "rule:temp");
+    assert_eq!(temp_item.min_age_days, Some(7));
+    assert_eq!(temp_item.keep, vec!["rustyfiles-arsiv".to_string()]);
+    assert!(temp_item.checked, "Temporary files stays ticked by default");
+
+    // the scan counts only what a clean will free: the old files, not the new ones nor the archive folder
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == "rule:temp").unwrap();
+    assert_eq!(found.files, 4);
+    assert_eq!(found.bytes, 1000 + 200 + 100 + 50);
+
+    let out = clean::clean(found, &roots, &NeverOpen, None);
+    assert!(out.refused.is_none(), "{:?}", out.refused);
+    assert_eq!(out.freed, 1350);
+    assert_eq!(out.removed_files, 4);
+    assert!(!old_file.exists(), "an old file goes");
+    assert!(!temp.join("olddir").exists(), "a folder holding only old files goes");
+    assert!(new_file.is_file(), "a fresh file stays");
+    assert!(mixed_old.exists() == false, "the old file beside a fresh one goes");
+    assert!(mixed_new.is_file(), "the fresh file stays");
+    assert!(temp.join("mixdir").is_dir(), "a folder holding a fresh file stays");
+    assert!(arsiv.is_file(), "rustyfiles' archive folder is never touched");
+    assert!(temp.is_dir(), "the Temp folder itself stays");
+}
+
+#[test]
+fn clean_asks_again_whether_a_program_is_running_right_before_deleting() {
+    let f = Fixture::new("running-now");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let brave = find(&items, "chromium:").clone();
+    // scanned while nothing held its files: the scan says not running
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == brave.id).unwrap();
+    assert!(found.running.is_none());
+
+    // opened between the scan and the click on Clean now: the lock is held
+    let lock = f.put("LocalAppData/BraveSoftware/Brave-Browser/User Data/lockfile", b"");
+    let out = clean::clean(found, &roots, &OpenList(vec![lock]), None);
+    assert!(out.refused.is_some(), "the item must be refused when its program runs now");
+    assert_eq!(out.removed_files, 0);
+    assert!(f.path(&format!("{BRAVE}/Default/Cache/Cache_Data/a")).is_file(), "no cache file is deleted");
+
+    // the same Found cleans fine with a probe that says the program is not running
+    let out = clean::clean(found, &roots, &NeverOpen, None);
+    assert!(out.refused.is_none(), "{:?}", out.refused);
+    assert_eq!(out.freed, 347);
 }

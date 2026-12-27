@@ -462,7 +462,7 @@ impl Sweep {
                     let mut file_log = rs_core::log::Log::open(&log).ok();
                     let mut s = Summary { freed: 0, removed_files: 0, skipped: 0, refused: Vec::new(), log: log.clone(), free_now: None };
                     for f in &founds {
-                        let out = clean::clean(f, &roots, file_log.as_mut());
+                        let out = clean::clean(f, &roots, &rs_core::scan::RealProbe, file_log.as_mut());
                         if let Some(r) = out.refused {
                             s.refused.push(r);
                         }

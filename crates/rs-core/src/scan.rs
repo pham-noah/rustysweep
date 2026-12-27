@@ -116,6 +116,8 @@ struct Entry {
     name: Vec<u16>,
     is_dir: bool,
     len: u64,
+    /// Last write time, seconds since the Unix epoch (0 when the listing has none).
+    modified: u64,
 }
 
 #[cfg(not(windows))]
@@ -123,6 +125,35 @@ struct Entry {
     path: PathBuf,
     is_dir: bool,
     len: u64,
+    modified: u64,
+}
+
+/// What one item's scan leaves out, from its rule: files changed in the last `min_age_days`
+/// days (a running installer still needs them), and the folders named in `keep`.
+struct Filter {
+    /// Files modified after this unix time are not counted (None: count everything).
+    cutoff: Option<u64>,
+    keep: Vec<String>,
+}
+
+impl Filter {
+    fn from_item(it: &Item, now_unix: u64) -> Filter {
+        let cutoff = it.min_age_days.map(|d| now_unix.saturating_sub(u64::from(d) * 86_400));
+        Filter { cutoff, keep: it.keep.clone() }
+    }
+
+    fn kept_dir(&self, name: &str) -> bool {
+        self.keep.iter().any(|k| k.eq_ignore_ascii_case(name))
+    }
+
+    fn too_new(&self, modified: u64) -> bool {
+        matches!(self.cutoff, Some(c) if modified > c)
+    }
+}
+
+/// Seconds since the Unix epoch now, for the age filter.
+pub(crate) fn now_unix() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// The queue and the count of directories being worked on right now, so "no jobs and nobody
@@ -174,6 +205,10 @@ pub fn scan(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>) -> Re
 
     // A running program is known from its lock files, before any sizes are read.
     let running: Vec<Option<&'static str>> = items.iter().map(|it| running_reason(it, probe.as_ref())).collect();
+    // Age and keep rules of the items (Temporary files leaves recent files and rustyfiles' own
+    // archive folder out), taken once so the whole scan uses the same moment.
+    let now = now_unix();
+    let filters: Vec<Filter> = items.iter().map(|it| Filter::from_item(it, now)).collect();
 
     let tops: Vec<Vec<Top>> = items
         .iter()
@@ -203,7 +238,7 @@ pub fn scan(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>) -> Re
             for _ in 0..n {
                 scope.spawn(|| {
                     below_normal();
-                    walk(&shared, &tops, &partial, deadline);
+                    walk(&shared, &tops, &filters, &partial, deadline);
                 });
             }
         });
@@ -243,7 +278,7 @@ impl SharedQueue {
 }
 
 /// A worker: take a directory, list it, add it up, push what is under it, repeat.
-fn walk(shared: &SharedQueue, tops: &[Vec<Top>], partial: &AtomicBool, deadline: Instant) {
+fn walk(shared: &SharedQueue, tops: &[Vec<Top>], filters: &[Filter], partial: &AtomicBool, deadline: Instant) {
     let mut entries: Vec<Entry> = Vec::with_capacity(512);
     loop {
         let job = {
@@ -286,8 +321,12 @@ fn walk(shared: &SharedQueue, tops: &[Vec<Top>], partial: &AtomicBool, deadline:
             if let Some(h) = &held {
                 list_handle(h.0, &mut entries);
             }
+            let filter = &filters[job.item];
             for e in &entries {
                 if e.is_dir {
+                    if !filter.keep.is_empty() && filter.kept_dir(&String::from_utf16_lossy(&e.name)) {
+                        continue;
+                    }
                     if let Some(h) = &held {
                         kids.push(Job {
                             item: job.item,
@@ -296,7 +335,7 @@ fn walk(shared: &SharedQueue, tops: &[Vec<Top>], partial: &AtomicBool, deadline:
                             up: Some(Up { parent: Arc::clone(h), name: e.name.clone() }),
                         });
                     }
-                } else {
+                } else if !filter.too_new(e.modified) {
                     bytes += e.len;
                     files += 1;
                 }
@@ -306,10 +345,14 @@ fn walk(shared: &SharedQueue, tops: &[Vec<Top>], partial: &AtomicBool, deadline:
         #[cfg(not(windows))]
         {
             list_dir(&job.dir, &mut entries);
+            let filter = &filters[job.item];
             for e in &entries {
                 if e.is_dir {
+                    if filter.kept_dir(&e.path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()) {
+                        continue;
+                    }
                     kids.push(Job { item: job.item, top: job.top, dir: e.path.clone(), up: None });
-                } else {
+                } else if !filter.too_new(e.modified) {
                     bytes += e.len;
                     files += 1;
                 }
@@ -430,6 +473,16 @@ fn open_child(parent: windows_sys::Win32::Foundation::HANDLE, name: &[u16]) -> O
     (status >= 0 && !h.is_null()).then_some(h)
 }
 
+/// A `FILETIME` (100 ns units since 1601) as seconds since the Unix epoch; 0 for a value before
+/// the epoch (a folder Windows stamped with nothing useful).
+pub(crate) fn filetime_to_unix(ft: i64) -> u64 {
+    const EPOCH_DIFF: i64 = 116_444_736_000_000_000;
+    if ft <= EPOCH_DIFF {
+        return 0;
+    }
+    ((ft - EPOCH_DIFF) / 10_000_000) as u64
+}
+
 /// Lists one open directory into `out`. Entries that are links (reparse points, symlinks) are
 /// left out: the sweep never follows them, so it neither counts nor enters what they point at.
 #[cfg(windows)]
@@ -457,7 +510,12 @@ fn list_handle(h: windows_sys::Win32::Foundation::HANDLE, out: &mut Vec<Entry>) 
             let dotish = (name.len() == 1 && name[0] == 46) || (name.len() == 2 && name[0] == 46 && name[1] == 46);
             if !dotish && info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
                 let is_dir = info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-                out.push(Entry { name: name.to_vec(), is_dir, len: if is_dir { 0 } else { info.EndOfFile.max(0) as u64 } });
+                out.push(Entry {
+                    name: name.to_vec(),
+                    is_dir,
+                    len: if is_dir { 0 } else { info.EndOfFile.max(0) as u64 },
+                    modified: filetime_to_unix(info.LastWriteTime),
+                });
             }
             if info.NextEntryOffset == 0 {
                 break;
@@ -495,11 +553,15 @@ fn list_dir(dir: &Path, out: &mut Vec<Entry>) {
             continue;
         }
         let Ok(md) = e.metadata() else { continue };
-        out.push(Entry { path: e.path(), is_dir: md.is_dir(), len: if md.is_dir() { 0 } else { md.len() } });
+        let modified = md.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+        out.push(Entry { path: e.path(), is_dir: md.is_dir(), len: if md.is_dir() { 0 } else { md.len() }, modified });
     }
 }
 
-fn running_reason(item: &Item, probe: &dyn OpenProbe) -> Option<&'static str> {
+/// Why an item's program looks like it is running right now: a lock file it holds open, or one
+/// of a few files in its cache. `clean()` asks again right before deleting, because a program
+/// may have been opened after the scan.
+pub fn running_reason(item: &Item, probe: &dyn OpenProbe) -> Option<&'static str> {
     // a rule (Temp, a package cache) or a Recycle Bin is not one program: a file open in it does
     // not mean the rest is in use
     if item.id.starts_with("rule:") || item.id.starts_with("recycle:") {

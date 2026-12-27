@@ -47,7 +47,7 @@
 - browser caches: Chromium browsers (Chrome, Edge, Brave, Helium, …), Firefox and its forks
 - Electron apps and WebView2 folders
 - shader caches (NVIDIA, AMD, Intel, DirectX)
-- Temporary files, crash dumps and the Windows Error Reporting queue
+- Temporary files nobody has touched for 7 days (`rustyfiles-arsiv` is never touched), crash dumps and the Windows Error Reporting queue
 - package caches (uv, npm, pip, cargo, Gradle, Go, NuGet, Yarn, pnpm, Electron), unchecked by default
 - the Recycle Bin stays off unless you tick it
 
@@ -78,7 +78,11 @@ freed and how much room the drive has now, with the clean log path for receipts.
   anything else.
 - Profile data is never touched: tests check that history, cookies, passwords and sessions are
   byte-identical after a full clean.
-- A program that is running is skipped whole, with the amount closing it would free.
+- A program that is running is skipped whole, with the amount closing it would free. The check is
+  made again right before anything is deleted, so a program opened after the scan keeps its cache.
+- Temporary files go only when nothing has changed them for 7 days; a folder is removed only when
+  it is left empty, so a folder still holding a newer file stays as it is, and `rustyfiles-arsiv`
+  (rustyfiles' archive editor folder in Temp) is never counted or cleaned.
 - Links (junctions, symlinks) are never followed, so a cache that points elsewhere cannot lead the
   cleaner out of its folder.
 - Every clean is written to `%LOCALAPPDATA%\rustysweep\clean.log`.

@@ -2,15 +2,22 @@
 //!
 //! The folders themselves stay. A link is never followed. A folder that fails the safety check
 //! refuses its whole item before anything is deleted. A file that cannot be deleted is reported
-//! and left alone.
+//! and left alone. A program that looks running is asked about again right before the item is
+//! deleted: the scan's answer may be minutes old, and a browser opened since must keep its cache.
+//! A rule may also say that only files older than some days go (Temporary files: installers,
+//! updates and unpacked archives still need the newer ones) and which folder names to leave
+//! alone; a folder that still holds something left behind is kept as it is.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
+use crate::discover::Item;
 use crate::log::Log;
 use crate::platform;
 use crate::safety;
-use crate::scan::Found;
+use crate::scan::{self, Found, OpenProbe};
 use crate::Roots;
 
 #[derive(Debug, Default)]
@@ -30,10 +37,41 @@ pub struct Skipped {
     pub why: String,
 }
 
-/// Cleans one item: every cache folder of it should have been checked by the caller's scan.
-pub fn clean(found: &Found, roots: &Roots, mut log: Option<&mut Log>) -> Outcome {
+/// What an item's rule leaves in place: files changed after `cutoff`, and folders named in `keep`.
+struct Leave {
+    cutoff: Option<u64>,
+    keep: Vec<String>,
+}
+
+impl Leave {
+    fn from_item(it: &Item, now: u64) -> Leave {
+        let cutoff = it.min_age_days.map(|d| now.saturating_sub(u64::from(d) * 86_400));
+        Leave { cutoff, keep: it.keep.clone() }
+    }
+
+    fn kept_dir(&self, name: &OsStr) -> bool {
+        let name = name.to_string_lossy();
+        self.keep.iter().any(|k| k.eq_ignore_ascii_case(&name))
+    }
+
+    /// A file nobody has touched for longer than the rule's days may go; a newer one stays.
+    fn too_new(&self, md: &fs::Metadata) -> bool {
+        let Some(cutoff) = self.cutoff else { return false };
+        match md.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()) {
+            Some(t) => t.as_secs() > cutoff,
+            // Windows could not tell when it was last written: treat it as current, leave it
+            None => true,
+        }
+    }
+}
+
+/// Cleans one item: every cache folder of it should have been checked by the caller's scan. The
+/// probe is asked again here, right before anything is deleted.
+pub fn clean(found: &Found, roots: &Roots, probe: &dyn OpenProbe, mut log: Option<&mut Log>) -> Outcome {
     let mut out = Outcome::default();
-    if let Some(why) = found.running {
+    // The scan's `running` answer is not trusted here: a program opened after the scan must keep
+    // its cache, and one closed since the scan may be cleaned.
+    if let Some(why) = scan::running_reason(&found.item, probe) {
         out.refused = Some(format!("{} is running ({why}); close it first", found.item.title));
         return out;
     }
@@ -55,11 +93,12 @@ pub fn clean(found: &Found, roots: &Roots, mut log: Option<&mut Log>) -> Outcome
         }
     }
 
+    let leave = Leave::from_item(&found.item, scan::now_unix());
     for d in &found.item.dirs {
         if !d.is_dir() {
             continue;
         }
-        clear_dir(d, &mut out, &mut log);
+        clear_dir(d, &mut out, &mut log, &leave);
     }
 
     if let Some(l) = log.as_deref_mut() {
@@ -75,36 +114,48 @@ pub fn clean(found: &Found, roots: &Roots, mut log: Option<&mut Log>) -> Outcome
     out
 }
 
-fn clear_dir(dir: &Path, out: &mut Outcome, log: &mut Option<&mut Log>) {
+/// Clears what may go inside `dir`, returns whether anything in it was left behind.
+fn clear_dir(dir: &Path, out: &mut Outcome, log: &mut Option<&mut Log>, leave: &Leave) -> bool {
+    let mut left = false;
     let Ok(rd) = fs::read_dir(dir) else {
         out.skipped.push(Skipped { path: dir.to_path_buf(), why: "cannot be read".into() });
-        return;
+        return true;
     };
     for e in rd.flatten() {
         let p = e.path();
         if platform::is_reparse(&p) {
             out.skipped.push(Skipped { path: p, why: "a link, not followed".into() });
+            left = true;
             continue;
         }
         let Ok(md) = fs::symlink_metadata(&p) else {
             out.skipped.push(Skipped { path: p, why: "cannot be read".into() });
+            left = true;
             continue;
         };
         if md.is_dir() {
-            clear_dir(&p, out, log);
+            if leave.kept_dir(&e.file_name()) {
+                left = true;
+                continue;
+            }
+            // A folder goes only when nothing was left inside it (a newer file, a link, a file
+            // that could not be deleted): its newest file decides it, not its own date.
+            if clear_dir(&p, out, log, leave) {
+                left = true;
+                continue;
+            }
             match fs::remove_dir(&p) {
                 Ok(()) => out.removed_dirs += 1,
                 Err(e) => {
-                    // 145 on Windows: the folder still holds a file that was skipped
-                    let why = if e.raw_os_error() == Some(145) {
-                        "kept: it still holds files that were skipped".into()
-                    } else {
-                        format!("could not be removed: {e}")
-                    };
-                    out.skipped.push(Skipped { path: p, why });
+                    left = true;
+                    out.skipped.push(Skipped { path: p, why: format!("could not be removed: {e}") });
                 }
             }
         } else {
+            if leave.too_new(&md) {
+                left = true;
+                continue;
+            }
             let size = md.len();
             match fs::remove_file(&p) {
                 Ok(()) => {
@@ -114,8 +165,12 @@ fn clear_dir(dir: &Path, out: &mut Outcome, log: &mut Option<&mut Log>) {
                         l.deleted(&p);
                     }
                 }
-                Err(e) => out.skipped.push(Skipped { path: p, why: format!("could not be removed: {e}") }),
+                Err(e) => {
+                    left = true;
+                    out.skipped.push(Skipped { path: p, why: format!("could not be removed: {e}") });
+                }
             }
         }
     }
+    left
 }

@@ -38,6 +38,10 @@ pub struct Item {
     pub checked: bool,
     /// Lock files whose being held open means the program is running.
     pub markers: Vec<PathBuf>,
+    /// From the rule: files changed more recently than this many days are left alone.
+    pub min_age_days: Option<u32>,
+    /// From the rule: folder names inside the target that are never counted or cleaned.
+    pub keep: Vec<String>,
 }
 
 /// Everything found under `roots`, in no particular order.
@@ -151,6 +155,8 @@ fn chromium_items(root: &Path, found: &Found, items: &mut Vec<Item>) {
             dirs,
             checked: true,
             markers: vec![data.join("lockfile")],
+            min_age_days: None,
+            keep: Vec::new(),
         });
     }
 }
@@ -295,7 +301,9 @@ fn firefox_items(local: &Found, roaming: &Found, items: &mut Vec<Item>) {
                 dirs,
                 checked: true,
                 markers,
-            });
+                min_age_days: None,
+            keep: Vec::new(),
+        });
         }
     }
 }
@@ -337,6 +345,8 @@ fn webview_items(local_root: &Path, found: &Found, items: &mut Vec<Item>) {
             dirs,
             checked: true,
             markers: Vec::new(),
+            min_age_days: None,
+            keep: Vec::new(),
         });
     }
 }
@@ -356,6 +366,8 @@ fn rule_items(roots: &Roots, table: &[Rule], items: &mut Vec<Item>) {
             dirs: vec![p],
             checked: r.checked,
             markers: Vec::new(),
+            min_age_days: r.min_age_days,
+            keep: r.keep.clone(),
         });
     }
 }
@@ -442,6 +454,8 @@ fn recycle_items(roots: &Roots, items: &mut Vec<Item>) {
             dirs,
             checked: false,
             markers: Vec::new(),
+            min_age_days: None,
+            keep: Vec::new(),
         });
     }
 }
