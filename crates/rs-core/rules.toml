@@ -1,6 +1,7 @@
 # The rule table: caches that a folder layout does not reveal.
 # A rule's path uses %LOCALAPPDATA%, %APPDATA%, %USERPROFILE% or %SYSTEMDRIVE%; a path in Documents,
-# Desktop, Windows or Program Files is refused when the table loads.
+# Desktop, Windows or Program Files is refused when the table loads. One whole folder name may be
+# a `*` (`%LOCALAPPDATA%\JetBrains\*\caches`): every folder that matches is its own target.
 
 # ---------------------------------------------------------------- graphics ----
 
@@ -155,4 +156,36 @@ id = "electron-builder-cache"
 group = "dev"
 title = "electron-builder cache"
 path = '%LOCALAPPDATA%\electron-builder\Cache'
+checked = false
+
+[[rule]]
+id = "pub-cache"
+group = "dev"
+title = "Dart pub cache"
+path = '%LOCALAPPDATA%\Pub\Cache'
+checked = false
+
+# C++ IntelliSense precompiled headers, one folder per workspace the editor opened; the extension
+# rebuilds them the next time a project is opened.
+[[rule]]
+id = "vscode-cpptools-ipch"
+group = "dev"
+title = "VS Code C++ cache"
+path = '%LOCALAPPDATA%\Microsoft\vscode-cpptools\ipch'
+checked = false
+
+# The browsers Playwright downloaded for its tests (`playwright install` fetches them again).
+[[rule]]
+id = "playwright-browsers"
+group = "dev"
+title = "Playwright browsers"
+path = '%LOCALAPPDATA%\ms-playwright'
+checked = false
+
+# Each installed JetBrains IDE keeps a versioned folder; only its caches go, never its config.
+[[rule]]
+id = "jetbrains-caches"
+group = "dev"
+title = "JetBrains IDE caches"
+path = '%LOCALAPPDATA%\JetBrains\*\caches'
 checked = false

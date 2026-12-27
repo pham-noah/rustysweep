@@ -37,6 +37,32 @@ impl Log {
     }
 }
 
+/// What the clean log adds up to: every byte `clean()` has logged as freed, and when it last did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub freed: u64,
+    /// The timestamp of the last clean, as the log wrote it (`2026-12-27T14:03:11Z`).
+    pub last: String,
+}
+
+/// Reads the `freed N bytes` note lines `clean()` writes; deleted lines and other notes are
+/// skipped. `None` when the log holds no clean yet.
+pub fn receipt(text: &str) -> Option<Receipt> {
+    let mut freed = 0u64;
+    let mut last = String::new();
+    let mut any = false;
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(stamp), Some("note"), Some(what)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let Some((_, rest)) = what.split_once(": freed ") else { continue };
+        let Some(n) = rest.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) else { continue };
+        freed += n;
+        last = stamp.to_string();
+        any = true;
+    }
+    any.then_some(Receipt { freed, last })
+}
+
 /// Now, as `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn timestamp() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

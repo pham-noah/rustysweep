@@ -1,0 +1,60 @@
+//! What RustySweep remembers between runs: the caches the person asked never to clean. One small
+//! JSON file in `%APPDATA%\rustysweep`, read and written in one place; a file that is missing or
+//! unreadable is simply no exclusions, so it can never stop a scan.
+
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::scan::Found;
+
+/// The remembered choices. Today that is the set of item ids set to "never clean this".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Item ids left out of every clean (`rule:temp`, `chromium:...`, `recycle:c:` ...).
+    pub excluded: BTreeSet<String>,
+}
+
+impl Settings {
+    /// Reads the file at `path`. Anything wrong with it (missing, unreadable, not ours) means no
+    /// exclusions; the next save writes a clean file.
+    pub fn load(path: &Path) -> Settings {
+        fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Settings>(&t).ok()).unwrap_or_default()
+    }
+
+    /// Writes the file through a temp file beside it, so a crash mid-write leaves the old file
+    /// whole instead of half of one.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let mut text = serde_json::to_string_pretty(self).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        text.push('\n');
+        fs::write(&tmp, text)?;
+        fs::rename(&tmp, path)
+    }
+
+    pub fn is_excluded(&self, id: &str) -> bool {
+        self.excluded.contains(id)
+    }
+
+    /// Sets whether `id` is never cleaned. Returns whether the set changed.
+    pub fn set_excluded(&mut self, id: &str, on: bool) -> bool {
+        if on { self.excluded.insert(id.to_string()) } else { self.excluded.remove(id) }
+    }
+}
+
+/// The items a clean may touch: ticked, not running, and not set to never clean. The window's
+/// selection and the "Recommended" total both go through this, so an excluded cache is never
+/// counted and never handed to `clean()`.
+pub fn cleanable(founds: &[Found], ticked: &HashSet<String>, settings: &Settings) -> Vec<Found> {
+    founds
+        .iter()
+        .filter(|f| f.running.is_none() && ticked.contains(&f.item.id) && !settings.is_excluded(&f.item.id))
+        .cloned()
+        .collect()
+}

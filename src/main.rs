@@ -85,6 +85,11 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned().filter(|v| !v.is_empty())
 }
 
+/// The remembered exclusions: `%APPDATA%\rustysweep\settings.json`.
+fn settings_path(roots: &Roots) -> std::path::PathBuf {
+    roots.app_data.join(rs_core::ID).join("settings.json")
+}
+
 fn print_help() {
     println!(
         "RustySweep {} - the disk cleaner add-on of rustyfiles
@@ -127,7 +132,9 @@ fn run_scan(json_out: bool, budget: Duration) -> i32 {
     };
     let timing = std::env::var_os("RUSTYSWEEP_TIMING").is_some();
     let t0 = std::time::Instant::now();
-    let items = discover::discover(&roots, &table);
+    // a cache set to "never clean this" in the window is not counted here either
+    let settings = rs_core::settings::Settings::load(&settings_path(&roots));
+    let items: Vec<_> = discover::discover(&roots, &table).into_iter().filter(|it| !settings.is_excluded(&it.id)).collect();
     if timing {
         eprintln!("discover: {} ms, {} items", t0.elapsed().as_millis(), items.len());
     }

@@ -97,6 +97,10 @@ pub fn item_title(en: &str) -> String {
         "NuGet HTTP cache" => "NuGet HTTP önbelleği",
         "Electron download cache" => "Electron indirme önbelleği",
         "electron-builder cache" => "electron-builder önbelleği",
+        "Dart pub cache" => "Dart pub önbelleği",
+        "VS Code C++ cache" => "VS Code C++ önbelleği",
+        "Playwright browsers" => "Playwright tarayıcıları",
+        "JetBrains IDE caches" => "JetBrains IDE önbellekleri",
         other => other,
     };
     tr_text.to_string()

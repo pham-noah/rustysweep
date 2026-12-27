@@ -48,7 +48,8 @@
 - Electron apps and WebView2 folders
 - shader caches (NVIDIA, AMD, Intel, DirectX)
 - Temporary files nobody has touched for 7 days (`rustyfiles-arsiv` is never touched), crash dumps and the Windows Error Reporting queue
-- package caches (uv, npm, pip, cargo, Gradle, Go, NuGet, Yarn, pnpm, Electron), unchecked by default
+- package and tool caches (uv, npm, pip, cargo, Gradle, Go, NuGet, Yarn, pnpm, Electron, Dart pub,
+  Playwright browsers, the VS Code C++ cache, JetBrains IDE caches), unchecked by default
 - the Recycle Bin stays off unless you tick it
 
 Programs are found by the layout of their folders, not by a list of names, so a fork or a renamed
@@ -72,6 +73,11 @@ Programs are named the way a person names them (Steam, NVIDIA App, Epic Games, D
 app is described as open with the amount closing it would free, and the result says how much was
 freed and how much room the drive has now, with the clean log path for receipts.
 
+Under the number the window adds up what earlier cleans freed from that log and the date of the
+last one. Every row, in **Recommended** and in **All items**, has a **Never clean this** control:
+a cache set that way is left out of the number, out of Recommended and never cleaned, and the
+choice is remembered in `%APPDATA%\rustysweep\settings.json` until **Clean it again** puts it back.
+
 ## Safe by design
 
 - Only cache folders that rules name in full are ever deleted; a protected-path check refuses
@@ -87,7 +93,10 @@ freed and how much room the drive has now, with the clean log path for receipts.
   is never counted or cleaned.
 - Links (junctions, symlinks) are never followed, so a cache that points elsewhere cannot lead the
   cleaner out of its folder.
-- Every clean is written to `%LOCALAPPDATA%\rustysweep\clean.log`.
+- Every clean is written to `%LOCALAPPDATA%\rustysweep\clean.log`, and that log is the only thing the
+  running total under the number is read from.
+- A cache you marked **Never clean this** is never counted and never handed to the cleaner, whatever
+  else is ticked.
 
 ## As a rustyfiles add-on
 

@@ -66,6 +66,15 @@ pub fn parse(text: &str, roots: &Roots) -> Result<Vec<Rule>, String> {
                 return Err(format!("rule {}: keep name {k:?} is not a plain folder name", r.id));
             }
         }
+        if r.path.contains('*') {
+            // one folder name may be a `*`: the caches folder of each JetBrains IDE installed side
+            // by side, say. It has to be a whole name of its own with a real folder after it.
+            let segs: Vec<&str> = r.path.split(['\\', '/']).collect();
+            let stars: Vec<usize> = segs.iter().enumerate().filter(|(_, s)| s.contains('*')).map(|(i, _)| i).collect();
+            if stars.len() != 1 || segs[stars[0]] != "*" || stars[0] + 1 >= segs.len() {
+                return Err(format!("rule {}: a * must be a whole folder name, with a folder after it", r.id));
+            }
+        }
         let p = expand(&r.path, roots)?;
         if !p.is_absolute() {
             return Err(format!("rule {}: {} is not a full path", r.id, p.display()));
@@ -78,6 +87,39 @@ pub fn parse(text: &str, roots: &Roots) -> Result<Vec<Rule>, String> {
         }
     }
     Ok(table.rule)
+}
+
+/// The folders a rule names right now: its one expanded path, or for a path with a `*` segment
+/// every folder that matches (`%LOCALAPPDATA%\JetBrains\*\caches` is each installed IDE's caches).
+/// Links are never matched, so a junction cannot lead the cleaner elsewhere.
+pub fn resolve(r: &Rule, roots: &Roots) -> Vec<PathBuf> {
+    let Ok(p) = expand(&r.path, roots) else { return Vec::new() };
+    let comps: Vec<std::path::Component> = p.components().collect();
+    let Some(star) = comps.iter().position(|c| c.as_os_str() == "*") else {
+        return vec![p];
+    };
+    let mut parent = PathBuf::new();
+    for c in &comps[..star] {
+        parent.push(c.as_os_str());
+    }
+    let mut tail = PathBuf::new();
+    for c in &comps[star + 1..] {
+        tail.push(c.as_os_str());
+    }
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(&parent) else { return out };
+    for e in rd.flatten() {
+        let d = e.path();
+        if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) || crate::platform::is_reparse(&d) {
+            continue;
+        }
+        let cand = d.join(&tail);
+        if cand.is_dir() && !crate::platform::is_reparse(&cand) {
+            out.push(cand);
+        }
+    }
+    out.sort();
+    out
 }
 
 /// The table embedded in the program, checked against `roots`.

@@ -355,15 +355,15 @@ fn webview_items(local_root: &Path, found: &Found, items: &mut Vec<Item>) {
 
 fn rule_items(roots: &Roots, table: &[Rule], items: &mut Vec<Item>) {
     for r in table {
-        let Ok(p) = rules::expand(&r.path, roots) else { continue };
-        if !p.is_dir() || platform::is_reparse(&p) {
+        let dirs = rules::resolve(r, roots);
+        if dirs.is_empty() {
             continue;
         }
         items.push(Item {
             id: format!("rule:{}", r.id),
             title: r.title.clone(),
             group: Group::from_id(&r.group).unwrap_or(Group::Windows),
-            dirs: vec![p],
+            dirs,
             checked: r.checked,
             markers: Vec::new(),
             min_age_days: r.min_age_days,

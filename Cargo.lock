@@ -5504,6 +5504,7 @@ name = "rs-core"
 version = "0.1.2"
 dependencies = [
  "serde",
+ "serde_json",
  "toml 0.8.23",
  "windows-sys 0.59.0",
 ]

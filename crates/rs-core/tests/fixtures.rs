@@ -498,6 +498,125 @@ fn backdate_write_only(path: &Path, days: u64) {
 }
 
 #[test]
+fn the_settings_file_starts_empty_round_trips_and_keeps_an_excluded_cache_out_of_every_clean() {
+    use rs_core::settings::{cleanable, Settings};
+    let f = Fixture::new("settings");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let brave = find(&items, "chromium:").clone();
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let ticked: std::collections::HashSet<String> = report.found.iter().map(|x| x.item.id.clone()).collect();
+
+    // no file yet: nothing is excluded
+    let path = f.path("Roaming/rustysweep/settings.json");
+    let mut s = Settings::load(&path);
+    assert!(s.excluded.is_empty());
+    assert!(!s.is_excluded(&brave.id));
+    assert_eq!(cleanable(&report.found, &ticked, &s).len(), report.found.len());
+
+    // set it, save, read it back
+    assert!(s.set_excluded(&brave.id, true));
+    assert!(!s.set_excluded(&brave.id, true), "setting it twice changes nothing");
+    s.save(&path).unwrap();
+    let back = Settings::load(&path);
+    assert!(back.is_excluded(&brave.id));
+    assert_eq!(back.excluded.len(), 1);
+
+    // ticked by the scan, yet the exclusion keeps it out of the selection and out of any clean
+    let picked = cleanable(&report.found, &ticked, &back);
+    assert!(picked.iter().all(|x| x.item.id != brave.id), "the excluded item is never handed to clean()");
+    assert_eq!(picked.len(), report.found.len() - 1);
+    for x in &picked {
+        let out = clean::clean(x, &roots, &NeverOpen, None);
+        assert!(out.refused.is_none(), "{:?}", out.refused);
+    }
+    assert_eq!(fs::read(f.path(&format!("{BRAVE}/Default/Cache/Cache_Data/a"))).unwrap().len(), 100, "the excluded cache is untouched");
+
+    // turning it back on selects it again
+    let mut on = back.clone();
+    on.set_excluded(&brave.id, false);
+    assert_eq!(cleanable(&report.found, &ticked, &on).len(), report.found.len());
+
+    // a file that is not ours reads as no exclusions instead of failing
+    fs::write(&path, "not json at all").unwrap();
+    assert!(Settings::load(&path).excluded.is_empty());
+}
+
+#[test]
+fn the_clean_log_adds_up_to_a_receipt_and_a_log_without_a_clean_has_none() {
+    use rs_core::log::receipt;
+    assert_eq!(receipt(""), None);
+    assert_eq!(receipt("2026-12-26T10:00:00Z\tdeleted\tC:\\x\\a\n"), None, "deleted lines alone are not a clean");
+
+    let text = "\
+2026-12-20T09:15:00Z\tdeleted\tC:\\Temp\\a.bin
+2026-12-20T09:15:01Z\tnote\tTemporary files: freed 1000 bytes in 2 files, removed 1 folders, skipped 0
+2026-12-26T10:00:00Z\tdeleted\tC:\\Cache\\b
+2026-12-26T10:00:02Z\tnote\tBrave: freed 500 bytes in 1 files, removed 0 folders, skipped 1
+2026-12-26T10:00:03Z\tnote\tSomething else without a number
+";
+    let r = receipt(text).unwrap();
+    assert_eq!(r.freed, 1500);
+    assert_eq!(r.last, "2026-12-26T10:00:02Z");
+
+    // a real clean's log reads back as its own receipt
+    let f = Fixture::new("receipt");
+    f.put("LocalAppData/Example/Cache/a", &[1u8; 25]);
+    let roots = f.roots();
+    let table = rules::parse(
+        "[[rule]]\nid = \"example\"\ngroup = \"dev\"\ntitle = \"Example cache\"\npath = '%LOCALAPPDATA%\\Example\\Cache'\nchecked = true\n",
+        &roots,
+    )
+    .unwrap();
+    let items = discover::discover(&roots, &table);
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
+    let log_path = f.path("logs/clean.log");
+    let mut log = Log::open(&log_path).unwrap();
+    let out = clean::clean(found, &roots, &NeverOpen, Some(&mut log));
+    drop(log);
+    let r = receipt(&fs::read_to_string(&log_path).unwrap()).unwrap();
+    assert_eq!(r.freed, out.freed);
+    assert_eq!(r.freed, 25);
+    assert_eq!(r.last.len(), 20, "a timestamp like 2026-12-27T14:03:11Z: {}", r.last);
+    assert!(r.last.ends_with('Z'));
+}
+
+#[test]
+fn a_rule_path_with_a_star_covers_each_matching_product_folder() {
+    let f = Fixture::new("rule-star");
+    f.put("LocalAppData/JetBrains/PyCharm2026.1/caches/indexes/a", &[1u8; 300]);
+    f.put("LocalAppData/JetBrains/PyCharm2026.1/log/idea.log", &[2u8; 50]);
+    f.put("LocalAppData/JetBrains/WebStorm2025.3/caches/b", &[3u8; 120]);
+    f.put("LocalAppData/JetBrains/WebStorm2025.3/options/other.xml", b"<x/>");
+    let roots = f.roots();
+    let table = rules::embedded(&roots).unwrap();
+    let items = discover::discover(&roots, &table);
+    let jb = find(&items, "rule:jetbrains-caches");
+    assert_eq!(jb.dirs.len(), 2, "{:?}", jb.dirs);
+    assert!(!jb.checked, "a wider target stays out of the default clean");
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == "rule:jetbrains-caches").unwrap();
+    assert_eq!(found.files, 2);
+    assert_eq!(found.bytes, 420);
+    let out = clean::clean(found, &roots, &NeverOpen, None);
+    assert!(out.refused.is_none(), "{:?}", out.refused);
+    assert_eq!(out.freed, 420);
+    assert!(f.path("LocalAppData/JetBrains/PyCharm2026.1/caches").is_dir(), "the caches folder itself stays");
+    assert!(f.path("LocalAppData/JetBrains/PyCharm2026.1/log/idea.log").is_file(), "only caches go, never the log");
+    assert!(f.path("LocalAppData/JetBrains/WebStorm2025.3/options/other.xml").is_file(), "never the IDE's settings");
+
+    // a star that is not a whole folder name, or is the last segment, is refused when the table loads
+    let partial = "[[rule]]\nid = \"x\"\ngroup = \"dev\"\ntitle = \"X\"\npath = '%LOCALAPPDATA%\\JetBrains\\*caches'\n";
+    assert!(rules::parse(partial, &roots).is_err());
+    let last = "[[rule]]\nid = \"x\"\ngroup = \"dev\"\ntitle = \"X\"\npath = '%LOCALAPPDATA%\\JetBrains\\*'\n";
+    assert!(rules::parse(last, &roots).is_err());
+    let two = "[[rule]]\nid = \"x\"\ngroup = \"dev\"\ntitle = \"X\"\npath = '%LOCALAPPDATA%\\*\\JetBrains\\*\\caches'\n";
+    assert!(rules::parse(two, &roots).is_err());
+}
+
+#[test]
 fn temporary_files_keeps_recent_files_the_archive_folder_and_folders_that_hold_them() {
     let f = Fixture::new("temp");
     let local = f.roots().local_app_data;

@@ -12,7 +12,9 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Theme, ThemeMode
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use rs_core::log::Receipt;
 use rs_core::scan::{self, RealProbe};
+use rs_core::settings::{self, Settings};
 use rs_core::{Group, Roots, clean, discover, rules};
 
 use crate::glass::{self, Glass, Poll};
@@ -54,8 +56,9 @@ struct Row {
     title: String,
     bytes: u64,
     running: bool,
-    /// Only in the advanced view: the item whose box this line ticks.
-    id: Option<String>,
+    /// Every item this line stands for: one in the advanced view (the item whose box it ticks), or
+    /// the items folded into this line in the simple view (which "Never clean this" covers).
+    ids: Vec<String>,
 }
 
 pub struct Sweep {
@@ -80,6 +83,11 @@ pub struct Sweep {
     cleaning: bool,
     outcome: Option<Summary>,
     error: Option<String>,
+    /// The caches the person asked never to clean, remembered in `%APPDATA%\rustysweep\settings.json`.
+    settings: Settings,
+    settings_path: PathBuf,
+    /// What earlier cleans freed, added up from `clean.log`.
+    receipt: Option<Receipt>,
 }
 
 pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
@@ -176,6 +184,23 @@ fn apply_font(cx: &mut App, want: Option<&str>, text_px: f32) {
 fn log_path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join(rs_core::ID).join("clean.log")
+}
+
+/// Where the remembered choices live: `%APPDATA%\rustysweep\settings.json`, the folder the add-on
+/// contract gives for settings (`--uninstall` removes it with everything else there).
+fn settings_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| log_path().parent().map(|p| p.to_path_buf()).unwrap_or_default());
+    base.join(rs_core::ID).join("settings.json")
+}
+
+/// `Freed so far: 12.4 GB in all, last clean 2026-12-27.` from the clean log's own notes.
+fn receipt_line(r: &Receipt) -> String {
+    let date = r.last.get(..10).unwrap_or(&r.last);
+    if i18n::tr() {
+        format!("Şimdiye kadar {} boşaltıldı, son temizlik {}.", human(r.freed), date)
+    } else {
+        format!("Freed so far: {} in all, last clean {}.", human(r.freed), date)
+    }
 }
 
 /// A line in `ui.log` next to the clean log: what the glass engine did, for when a window looks
@@ -328,6 +353,8 @@ fn icon(path: &'static str, size_px: f32, color: Hsla) -> Icon {
 impl Sweep {
     fn new(look: Look, look_watch: Watch, theme_arg: Option<String>, lang_arg: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let p = look.palette;
+        let settings_path = settings_path();
+        let settings = Settings::load(&settings_path);
         let mut this = Sweep {
             focus: cx.focus_handle(),
             look,
@@ -348,6 +375,9 @@ impl Sweep {
             cleaning: false,
             outcome: None,
             error: None,
+            settings,
+            settings_path,
+            receipt: None,
         };
         this.begin_scan(cx);
         // look.json is followed while the window is open; the file is small and this costs nothing
@@ -373,27 +403,35 @@ impl Sweep {
         self.confirming = false;
         self.error = None;
         cx.notify();
+        let log = log_path();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async {
+                .spawn(async move {
                     // the reported time is the whole wait: reading the rules, finding the caches, sizing them
                     let started = Instant::now();
                     let roots = Roots::from_env();
                     let table = rules::embedded(&roots)?;
                     let items = discover::discover(&roots, &table);
                     let report = scan::scan(items, SCAN_BUDGET, Arc::new(RealProbe));
-                    Ok::<(scan::Report, f32), String>((report, started.elapsed().as_secs_f32()))
+                    let receipt = std::fs::read_to_string(&log).ok().and_then(|t| rs_core::log::receipt(&t));
+                    Ok::<(scan::Report, f32, Option<Receipt>), String>((report, started.elapsed().as_secs_f32(), receipt))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.scanning = false;
                 this.scan_done = Some(Instant::now());
                 match result {
-                    Ok((report, secs)) => {
-                        this.checked = report.found.iter().filter(|f| f.item.checked && f.running.is_none()).map(|f| f.item.id.clone()).collect();
+                    Ok((report, secs, receipt)) => {
+                        this.checked = report
+                            .found
+                            .iter()
+                            .filter(|f| f.item.checked && f.running.is_none() && !this.settings.is_excluded(&f.item.id))
+                            .map(|f| f.item.id.clone())
+                            .collect();
                         this.scan_secs = Some(secs);
                         this.scan = Some(report);
+                        this.receipt = receipt;
                     }
                     Err(e) => this.error = Some(e),
                 }
@@ -401,6 +439,29 @@ impl Sweep {
             });
         })
         .detach();
+    }
+
+    /// Sets or clears "Never clean this" for every item a line stands for, and remembers it. An
+    /// excluded cache is never ticked, never counted and never handed to a clean.
+    fn toggle_excluded(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let all_excluded = ids.iter().all(|id| self.settings.is_excluded(id));
+        for id in ids {
+            self.settings.set_excluded(id, !all_excluded);
+            if !all_excluded {
+                self.checked.remove(id);
+            } else if let Some(f) = self.scan.as_ref().and_then(|r| r.found.iter().find(|f| &f.item.id == id))
+                && f.item.checked
+                && f.running.is_none()
+            {
+                // turning the exclusion back off puts a cache that is normally recommended back in the selection
+                self.checked.insert(id.clone());
+            }
+        }
+        let _ = self.settings.save(&self.settings_path);
+        cx.notify();
     }
 
     /// After closing a browser and coming back, look again on its own so its space shows up
@@ -432,7 +493,11 @@ impl Sweep {
     }
 
     fn check_all(&mut self, on: bool) {
-        let ids: Vec<String> = if on { self.visible().into_iter().filter(|f| f.running.is_none()).map(|f| f.item.id.clone()).collect() } else { Vec::new() };
+        let ids: Vec<String> = if on {
+            self.visible().into_iter().filter(|f| f.running.is_none() && !self.settings.is_excluded(&f.item.id)).map(|f| f.item.id.clone()).collect()
+        } else {
+            Vec::new()
+        };
         self.checked = ids.into_iter().collect();
     }
 
@@ -441,7 +506,8 @@ impl Sweep {
     }
 
     fn selected_founds(&self) -> Vec<scan::Found> {
-        self.visible().into_iter().filter(|f| self.checked.contains(&f.item.id) && f.running.is_none()).cloned().collect()
+        let all: Vec<scan::Found> = self.visible().into_iter().cloned().collect();
+        settings::cleanable(&all, &self.checked, &self.settings)
     }
 
     fn clean_selected(&mut self, cx: &mut Context<Self>) {
@@ -1019,6 +1085,16 @@ impl Sweep {
                     )),
             );
         }
+        // what earlier cleans freed, added up from the clean log
+        if let Some(r) = &self.receipt {
+            body = body.child(
+                div()
+                    .pl(px(20.0 * z))
+                    .text_size(px(11.5 * z))
+                    .text_color(p.text_tertiary)
+                    .child(receipt_line(r)),
+            );
+        }
         body.into_any_element()
     }
 
@@ -1173,7 +1249,7 @@ impl Sweep {
         let mut row = h_flex().w_full().items_center().gap(px(8.0 * z)).child(seg).child(div().flex_1());
         if self.advanced {
             let picked: u64 = self.selected_founds().iter().map(|f| f.bytes).sum();
-            let total: u64 = self.visible().iter().map(|f| f.bytes).sum();
+            let total: u64 = self.visible().iter().filter(|f| !self.settings.is_excluded(&f.item.id)).map(|f| f.bytes).sum();
             row = row
                 .child(
                     div()
@@ -1221,7 +1297,7 @@ impl Sweep {
                         title: i18n::item_title(&f.item.title),
                         bytes: f.bytes,
                         running: f.running.is_some(),
-                        id: Some(f.item.id.clone()),
+                        ids: vec![f.item.id.clone()],
                     });
                 }
             } else {
@@ -1239,12 +1315,13 @@ impl Sweep {
                     if let Some(r) = out.iter_mut().find(|r| r.title.eq_ignore_ascii_case(&title)) {
                         r.bytes += f.bytes;
                         r.running |= f.running.is_some();
+                        r.ids.push(f.item.id.clone());
                     } else {
                         out.push(Row {
                             title,
                             bytes: f.bytes,
                             running: f.running.is_some(),
-                            id: None,
+                            ids: vec![f.item.id.clone()],
                         });
                     }
                 }
@@ -1253,7 +1330,7 @@ impl Sweep {
                 continue;
             }
             shown_any = true;
-            let group_bytes: u64 = out.iter().map(|r| r.bytes).sum();
+            let group_bytes: u64 = out.iter().filter(|r| !r.ids.iter().all(|id| self.settings.is_excluded(id))).map(|r| r.bytes).sum();
             rows.push(
                 h_flex()
                     .w_full()
@@ -1275,6 +1352,7 @@ impl Sweep {
                     .into_any_element(),
             );
             for r in out {
+                let excl = !r.ids.is_empty() && r.ids.iter().all(|id| self.settings.is_excluded(id));
                 let mut row = h_flex()
                     .w_full()
                     .items_center()
@@ -1286,14 +1364,14 @@ impl Sweep {
                     .bg(p.tile_bg)
                     .hover(|s| s.bg(p.hover));
                 if self.advanced {
-                    let id = r.id.clone().unwrap_or_default();
+                    let id = r.ids.first().cloned().unwrap_or_default();
                     let id2 = id.clone();
                     let view2 = view.clone();
-                    let is_checked = self.checked.contains(&id) && !r.running;
+                    let is_checked = self.checked.contains(&id) && !r.running && !excl;
                     row = row.child(
                         Checkbox::new(ElementId::Name(format!("chk-{id}").into()))
                             .checked(is_checked)
-                            .disabled(busy || r.running)
+                            .disabled(busy || r.running || excl)
                             .on_click(move |&val, _window, cx| {
                                 view2.update(cx, |this, cx| {
                                     this.set_checked(&id2, val);
@@ -1306,17 +1384,20 @@ impl Sweep {
                 } else {
                     row = row.child(icon(ICON_CHECK, 16.0 * z, p.accent));
                 }
+                let title_color = if excl { p.text_tertiary } else if r.running { p.text_secondary } else { p.text };
                 let mut name = v_flex()
                     .flex_1()
-                    .min_w(px(0.))
+                    .min_w(px(0.0))
                     .gap(px(1.0))
-                    .child(
+                    .child(div().text_size(px(13.0 * z)).text_color(title_color).child(r.title.clone()));
+                if excl {
+                    name = name.child(
                         div()
-                            .text_size(px(13.0 * z))
-                            .text_color(if r.running { p.text_secondary } else { p.text })
-                            .child(r.title.clone()),
+                            .text_size(px(11.5 * z))
+                            .text_color(p.text_tertiary)
+                            .child(t("Never cleaned, as you asked", "İstediğin gibi hiç temizlenmez")),
                     );
-                if r.running {
+                } else if r.running {
                     name = name.child(
                         div()
                             .text_size(px(11.5 * z))
@@ -1332,9 +1413,32 @@ impl Sweep {
                             .flex()
                             .justify_end()
                             .text_size(px(12.5 * z))
-                            .text_color(p.text_secondary)
+                            .text_color(if excl { p.text_tertiary } else { p.text_secondary })
                             .child(human(r.bytes)),
                     );
+                // "Never clean this" at the end of every row: the cache is left out of the number,
+                // out of Recommended and never cleaned, and the choice is kept for next time.
+                let toggle_ids = r.ids.clone();
+                let view3 = view.clone();
+                let toggle_label = if excl { t("Clean it again", "Yeniden temizle") } else { t("Never clean this", "Bunu hiç temizleme") };
+                row = row.child(
+                    div()
+                        .id(ElementId::Name(format!("never-{}", r.ids.join("|")).into()))
+                        .h(px(26.0 * z))
+                        .px(px(8.0 * z))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.0))
+                        .text_size(px(11.5 * z))
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .text_color(if excl { p.accent } else { p.text_tertiary })
+                        .hover(|s| s.bg(p.hover).text_color(p.text))
+                        .child(toggle_label)
+                        .on_click(move |_, _, cx| {
+                            view3.update(cx, |this, cx| this.toggle_excluded(&toggle_ids, cx));
+                        }),
+                );
                 rows.push(row.into_any_element());
             }
         }
@@ -1399,7 +1503,10 @@ impl Render for Sweep {
         let hero = self.hero(z, cx);
         let banner: Option<AnyElement> = self.confirming.then(|| self.confirm_card(z, cx));
         let outcome = self.outcome_card(z);
-        let has_rows = self.scan.is_some() && !self.visible().is_empty() && (self.advanced || !self.selected_founds().is_empty());
+        // a cache set to "never clean this" keeps the tabs on screen: All items is the way back to it
+        let visible = self.visible();
+        let any_excluded = visible.iter().any(|f| self.settings.is_excluded(&f.item.id));
+        let has_rows = self.scan.is_some() && !visible.is_empty() && (self.advanced || !self.selected_founds().is_empty() || any_excluded);
         let tabs: Option<AnyElement> = (has_rows && !self.scanning).then(|| self.tabs_row(z, cx));
         let list = self.list(z, view);
         let titlebar_bg = self.titlebar_bg();
