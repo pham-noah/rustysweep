@@ -6,6 +6,14 @@
 //! back many entries per call instead of one syscall per file), sum what they saw, and push the
 //! subdirectories back on the queue. Every item's numbers are added up in atomics, so items
 //! finish in whatever order the disk allows and are still reported in their original order.
+//!
+//! On Windows a subdirectory is opened from its parent's handle (`NtCreateFile` with
+//! `RootDirectory`, the name straight from the parent's listing), not from its full path:
+//! resolving `C:\Users\...\cache\packages\...\x\y\z` from the drive root again for each of
+//! the 50,000 folders was most of the scan's cost. The parent's handle is kept open by the
+//! children still queued (shared, `Arc`), and the flags refuse links, so an open can only land
+//! on a real folder in the listing that produced the name. `RUSTYSWEEP_RELATIVE=0` forces the
+//! old full-path opens, for an A/B in the same build.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -68,14 +76,49 @@ const SAMPLE: usize = 8;
 /// burying a spinning disk or an antivirus filter in parallel opens.
 const MAX_WORKERS: usize = 8;
 
-/// One directory to list.
+/// One directory to list. `up` is how it is reached on Windows: the open handle of the folder it
+/// sits in and its own name there (see `open_child`).
 struct Job {
     item: usize,
     top: usize,
     dir: PathBuf,
+    up: Option<Up>,
 }
 
+/// The open handle of a folder, closed when the last job holding it is done.
+#[cfg(windows)]
+struct DirHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for DirHandle {}
+#[cfg(windows)]
+unsafe impl Sync for DirHandle {}
+
+#[cfg(windows)]
+impl Drop for DirHandle {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+#[cfg(windows)]
+struct Up {
+    parent: Arc<DirHandle>,
+    name: Vec<u16>,
+}
+
+#[cfg(not(windows))]
+struct Up;
+
 /// One directory listing: what it holds, from the listing itself (no second lookup per file).
+#[cfg(windows)]
+struct Entry {
+    name: Vec<u16>,
+    is_dir: bool,
+    len: u64,
+}
+
+#[cfg(not(windows))]
 struct Entry {
     path: PathBuf,
     is_dir: bool,
@@ -145,7 +188,7 @@ pub fn scan(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>) -> Re
     let mut initial = Vec::new();
     for (i, it) in items.iter().enumerate() {
         for (t, d) in it.dirs.iter().enumerate() {
-            initial.push(Job { item: i, top: t, dir: d.clone() });
+            initial.push(Job { item: i, top: t, dir: d.clone(), up: None });
         }
     }
 
@@ -234,15 +277,42 @@ fn walk(shared: &SharedQueue, tops: &[Vec<Top>], partial: &AtomicBool, deadline:
 
         entries.clear();
         // an unreadable or vanished folder counts as empty, not as a failed scan
-        list_dir(&job.dir, &mut entries);
         let (mut bytes, mut files) = (0u64, 0u64);
-        let mut kids: Vec<PathBuf> = Vec::new();
-        for e in &entries {
-            if e.is_dir {
-                kids.push(e.path.clone());
-            } else {
-                bytes += e.len;
-                files += 1;
+        let mut kids: Vec<Job> = Vec::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt as _;
+            let held = open_job(&job.dir, job.up.as_ref());
+            if let Some(h) = &held {
+                list_handle(h.0, &mut entries);
+            }
+            for e in &entries {
+                if e.is_dir {
+                    if let Some(h) = &held {
+                        kids.push(Job {
+                            item: job.item,
+                            top: job.top,
+                            dir: job.dir.join(std::ffi::OsString::from_wide(&e.name)),
+                            up: Some(Up { parent: Arc::clone(h), name: e.name.clone() }),
+                        });
+                    }
+                } else {
+                    bytes += e.len;
+                    files += 1;
+                }
+            }
+            // `held` drops here; the child jobs keep the handle alive through their `Arc`
+        }
+        #[cfg(not(windows))]
+        {
+            list_dir(&job.dir, &mut entries);
+            for e in &entries {
+                if e.is_dir {
+                    kids.push(Job { item: job.item, top: job.top, dir: e.path.clone(), up: None });
+                } else {
+                    bytes += e.len;
+                    files += 1;
+                }
             }
         }
 
@@ -255,8 +325,8 @@ fn walk(shared: &SharedQueue, tops: &[Vec<Top>], partial: &AtomicBool, deadline:
         let k = kids.len();
         if k > 0 {
             top.pending.fetch_add(k, Ordering::AcqRel);
-            for dir in kids {
-                q.jobs.push_back(Job { item: job.item, top: job.top, dir });
+            for kid in kids {
+                q.jobs.push_back(kid);
             }
         }
         top.pending.fetch_sub(1, Ordering::AcqRel);
@@ -264,17 +334,36 @@ fn walk(shared: &SharedQueue, tops: &[Vec<Top>], partial: &AtomicBool, deadline:
     }
 }
 
-/// Lists one directory into `out`. Entries that are links (reparse points, symlinks) are left
-/// out: the sweep never follows them, so it neither counts nor enters what they point at.
+/// Whether subdirectories are opened from their parent's handle (the default; see the module
+/// docs). `RUSTYSWEEP_RELATIVE=0` turns it off for an A/B in the same build.
 #[cfg(windows)]
-fn list_dir(dir: &Path, out: &mut Vec<Entry>) {
-    use std::os::windows::ffi::OsStringExt as _;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_FULL_DIR_INFO, FileFullDirectoryInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
-    };
+fn relative_opens() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RUSTYSWEEP_RELATIVE").map(|v| v != "0").unwrap_or(true))
+}
 
+/// The open folder to list for `dir`: through the parent's handle when there is one, falling
+/// back to the full path when that fails (or when the A/B switch is off).
+#[cfg(windows)]
+fn open_job(dir: &Path, up: Option<&Up>) -> Option<Arc<DirHandle>> {
+    if relative_opens() {
+        if let Some(up) = up {
+            if let Some(h) = open_child(up.parent.0, &up.name) {
+                return Some(Arc::new(DirHandle(h)));
+            }
+        }
+    }
+    open_path(dir).map(|h| Arc::new(DirHandle(h)))
+}
+
+/// Opens a folder by its full path.
+#[cfg(windows)]
+fn open_path(dir: &Path) -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
     let wide = verbatim(dir);
     let h = unsafe {
         CreateFileW(
@@ -287,9 +376,67 @@ fn list_dir(dir: &Path, out: &mut Vec<Entry>) {
             std::ptr::null_mut(),
         )
     };
-    if h == INVALID_HANDLE_VALUE {
-        return;
+    (h != INVALID_HANDLE_VALUE).then_some(h)
+}
+
+/// Opens one folder by name inside an already-open folder (`NtCreateFile` with `RootDirectory`):
+/// one lookup, no path resolved from the drive root. The name is the one the parent's listing
+/// gave, and the flags refuse links (`FILE_OPEN_REPARSE_POINT`) and ask for a directory only, so
+/// it cannot land on anything but a real folder; `OBJ_CASE_INSENSITIVE` matches the NTFS rule.
+#[cfg(windows)]
+fn open_child(parent: windows_sys::Win32::Foundation::HANDLE, name: &[u16]) -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::Foundation::{HANDLE, UNICODE_STRING};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        NtCreateFile, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+    };
+    // NTFS names stop at 255 units; a longer one did not come from a listing
+    if name.is_empty() || name.len() > 255 || name.len() * 2 > u16::MAX as usize {
+        return None;
     }
+    let string = UNICODE_STRING {
+        Length: (name.len() * 2) as u16,
+        MaximumLength: (name.len() * 2) as u16,
+        Buffer: name.as_ptr() as *mut u16,
+    };
+    let attrs = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent,
+        ObjectName: &string,
+        Attributes: 0x40, // OBJ_CASE_INSENSITIVE
+        SecurityDescriptor: std::ptr::null(),
+        SecurityQualityOfService: std::ptr::null(),
+    };
+    let mut h: HANDLE = std::ptr::null_mut();
+    let mut iosb: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    let options = FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT;
+    let status = unsafe {
+        NtCreateFile(
+            &mut h,
+            FILE_LIST_DIRECTORY | SYNCHRONIZE,
+            &attrs,
+            &mut iosb,
+            std::ptr::null(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            options,
+            std::ptr::null(),
+            0,
+        )
+    };
+    (status >= 0 && !h.is_null()).then_some(h)
+}
+
+/// Lists one open directory into `out`. Entries that are links (reparse points, symlinks) are
+/// left out: the sweep never follows them, so it neither counts nor enters what they point at.
+#[cfg(windows)]
+fn list_handle(h: windows_sys::Win32::Foundation::HANDLE, out: &mut Vec<Entry>) {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileFullDirectoryInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FULL_DIR_INFO,
+    };
 
     // 64 KiB is the buffer size Microsoft's own samples use: thousands of short names, or a few
     // hundred long ones, come back per call instead of one name per call.
@@ -310,11 +457,7 @@ fn list_dir(dir: &Path, out: &mut Vec<Entry>) {
             let dotish = (name.len() == 1 && name[0] == 46) || (name.len() == 2 && name[0] == 46 && name[1] == 46);
             if !dotish && info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
                 let is_dir = info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-                out.push(Entry {
-                    path: dir.join(std::ffi::OsString::from_wide(name)),
-                    is_dir,
-                    len: if is_dir { 0 } else { info.EndOfFile.max(0) as u64 },
-                });
+                out.push(Entry { name: name.to_vec(), is_dir, len: if is_dir { 0 } else { info.EndOfFile.max(0) as u64 } });
             }
             if info.NextEntryOffset == 0 {
                 break;
@@ -322,7 +465,6 @@ fn list_dir(dir: &Path, out: &mut Vec<Entry>) {
             off += info.NextEntryOffset as usize;
         }
     }
-    unsafe { CloseHandle(h) };
 }
 
 /// A path with the `\\?\` prefix Windows needs for paths past the old 260-character limit.
