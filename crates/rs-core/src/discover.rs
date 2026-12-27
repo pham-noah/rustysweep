@@ -93,12 +93,16 @@ fn walk_all(root: &Path) -> Found {
     if root.as_os_str().is_empty() || !root.is_dir() {
         return out;
     }
+    let mut listed = 0usize;
+    let mut seen = 0usize;
     let mut level = vec![(root.to_path_buf(), 0usize)];
     while !level.is_empty() {
         let mut next = Vec::new();
         for (d, depth) in level {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            listed += 1;
             for e in rd.flatten() {
+                seen += 1;
                 let p = e.path();
                 if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) || platform::entry_is_reparse(&e) {
                     continue;
@@ -126,6 +130,9 @@ fn walk_all(root: &Path) -> Found {
             }
         }
         level = next;
+    }
+    if std::env::var_os("RUSTYSWEEP_TIMING").is_some() {
+        eprintln!("discover walk {}: {listed} folders listed, {seen} entries", root.display());
     }
     out
 }

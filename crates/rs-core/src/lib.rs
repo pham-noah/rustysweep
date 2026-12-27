@@ -10,6 +10,7 @@ pub mod safety;
 pub mod scan;
 pub mod cache;
 pub mod settings;
+pub mod usn;
 
 use std::path::PathBuf;
 

@@ -142,12 +142,12 @@ fn run_scan(json_out: bool, budget: Duration) -> i32 {
     let report = scan::scan_with_cache(items, budget, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
     if timing {
         eprintln!(
-            "scan: {} ms, {} items, partial={}, folders from cache={}, listed={}",
+            "scan: {} ms, {} items, partial={}, items from cache={}, walked={}",
             t1.elapsed().as_millis(),
             report.found.len(),
             report.partial,
-            report.cached_dirs,
-            report.listed_dirs
+            report.cached_items,
+            report.walked_items
         );
     }
     if json_out {

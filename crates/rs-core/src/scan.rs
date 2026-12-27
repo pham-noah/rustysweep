@@ -15,19 +15,20 @@
 //! on a real folder in the listing that produced the name. `RUSTYSWEEP_RELATIVE=0` forces the
 //! old full-path opens, for an A/B in the same build.
 //!
-//! A repeat scan can skip the listing of every folder whose own last-write time is the one the
-//! last scan recorded (`cache.rs`): one stat in place of an open and a full listing, and the
-//! numbers, file count and subfolder names come from the cache instead. Folders with a changed
-//! time, a missing entry, or an item with an age or keep filter are listed as before.
+//! A repeat scan can skip an item whole (`cache.rs`, `usn.rs`): the last walk saved the item's
+//! numbers, the file reference numbers of every folder it listed, and the NTFS change journal's
+//! position. If the journal has no record since then whose parent folder is one of those FRNs,
+//! nothing inside the item changed and the numbers stand without a single folder being opened.
+//! An item the journal mentions is walked again and its record replaced.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::cache::{self, DirEntry, SizeCache};
-use crate::{discover::Item, platform};
+use crate::cache::{self, Checkpoint, DirNumbers, ItemRecord, SizeCache};
+use crate::{discover::Item, platform, usn};
 
 /// Whether another program holds a file open. Tests hand in their own.
 pub trait OpenProbe: Send + Sync {
@@ -73,10 +74,12 @@ pub struct Report {
     pub found: Vec<Found>,
     /// Set when the time budget ran out before everything was sized.
     pub partial: bool,
-    /// Folders served from the size cache instead of being listed.
-    pub cached_dirs: usize,
-    /// Folders this scan listed and summed itself (only counted for items the cache covers).
-    pub listed_dirs: usize,
+    /// Items whose numbers came straight from the cache: the change journal named none of their
+    /// folders since the last scan, so nothing inside them was opened this time.
+    pub cached_items: usize,
+    /// Cacheable items (no age or keep filter, on a volume whose journal answered) this scan
+    /// walked anyway, because the journal named them or the cache had no record yet.
+    pub walked_items: usize,
 }
 
 /// How many files of a cache folder are tried for an open handle before calling the program idle.
@@ -93,9 +96,6 @@ struct Job {
     top: usize,
     dir: PathBuf,
     up: Option<Up>,
-    /// The folder's last-write time when the parent's listing already gave it (nanoseconds since
-    /// the Unix epoch, 0 when that listing had none). `None` means a stat is needed to know it.
-    mtime_ns: Option<u64>,
 }
 
 /// The open handle of a folder, closed when the last job holding it is done.
@@ -131,8 +131,6 @@ struct Entry {
     len: u64,
     /// Last write time, seconds since the Unix epoch (0 when the listing has none).
     modified: u64,
-    /// The same time in nanoseconds, for telling one write from another between scans.
-    modified_ns: u64,
     /// Creation time, seconds since the Unix epoch (0 when the listing has none).
     created: u64,
 }
@@ -143,7 +141,6 @@ struct Entry {
     is_dir: bool,
     len: u64,
     modified: u64,
-    modified_ns: u64,
     created: u64,
 }
 
@@ -220,16 +217,16 @@ pub fn scan(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>) -> Re
     scan_cached(items, budget, probe, None)
 }
 
-/// Sizes every item, serving folders from `cache` while their own last-write time has not moved
-/// since they were listed (see `cache.rs`), and replacing the cache with what this scan saw when
-/// the scan finishes whole.
+/// Sizes every item, serving an item whole from `cache` when the change journal names none of
+/// its folders since the last scan (see `cache.rs`, `usn.rs`), and replacing the cache with what
+/// this scan saw when it finishes whole.
 pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>, cache: Option<&mut SizeCache>) -> Report {
     let deadline = Instant::now() + budget;
     if items.is_empty() {
-        return Report { found: Vec::new(), partial: false, cached_dirs: 0, listed_dirs: 0 };
+        return Report { found: Vec::new(), partial: false, cached_items: 0, walked_items: 0 };
     }
     if Instant::now() >= deadline {
-        return Report { found: Vec::new(), partial: true, cached_dirs: 0, listed_dirs: 0 };
+        return Report { found: Vec::new(), partial: true, cached_items: 0, walked_items: 0 };
     }
 
     // A running program is known from its lock files, before any sizes are read.
@@ -239,9 +236,101 @@ pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>
     let now = now_unix();
     let filters: Vec<Filter> = items.iter().map(|it| Filter::from_item(it, now)).collect();
     // An item whose totals do not depend on the clock or on kept names keeps the same number
-    // between scans, so its folders may come from the cache; the others are always listed.
+    // between scans, so it may come from the cache; the others are always listed.
     let cacheable: Vec<bool> = filters.iter().map(|f| f.cutoff.is_none() && f.keep.is_empty()).collect();
 
+    // What the journals say since the last scan, volume by volume. A volume in `changed`
+    // answered and may be trusted; any other is walked whole. `journals` is where each volume
+    // stands now, saved for the next scan. The position is asked for before the walk starts, so
+    // a change made while the scan runs is read again next time instead of being missed.
+    let mut journals: Vec<(String, Checkpoint)> = Vec::new();
+    let mut has_journal: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut changed: HashMap<String, std::collections::HashSet<u64>> = HashMap::new();
+    let mut from_cache: Vec<Option<Vec<DirNumbers>>> = vec![None; items.len()];
+    let frns: Vec<Mutex<Frns>> = (0..items.len()).map(|_| Mutex::new(Frns::new())).collect();
+    let mut usn_ok: Vec<bool> = vec![false; items.len()];
+    let mut volumes: Vec<Vec<String>> = vec![Vec::new(); items.len()];
+    let mut tops_frn: Vec<Vec<u64>> = vec![Vec::new(); items.len()];
+    if let Some(c) = cache.as_deref() {
+        let mut asked: Vec<String> = Vec::new();
+        for it in &items {
+            for d in &it.dirs {
+                let v = usn::volume_of(d);
+                if !v.is_empty() && !asked.contains(&v) {
+                    asked.push(v);
+                }
+            }
+        }
+        for v in &asked {
+            let Some(nowj) = usn::query(v) else { continue };
+            journals.push((v.clone(), Checkpoint { journal_id: nowj.id, next_usn: nowj.next }));
+            has_journal.insert(v.clone());
+            if let Some(cp) = c.journals.get(v) {
+                if let Some(ch) = usn::changed_since(v, cp.journal_id, cp.next_usn) {
+                    changed.insert(v.clone(), ch.parents);
+                }
+            }
+        }
+        for (i, it) in items.iter().enumerate() {
+            if !cacheable[i] {
+                continue;
+            }
+            let mut vols: Vec<String> = Vec::new();
+            let mut ok = true;
+            for d in &it.dirs {
+                let v = usn::volume_of(d);
+                if v.is_empty() || !has_journal.contains(&v) {
+                    ok = false;
+                    break;
+                }
+                if !vols.contains(&v) {
+                    vols.push(v);
+                }
+            }
+            if !ok {
+                continue;
+            }
+            volumes[i] = vols;
+            // The record stands when the journal could say what happened since the last scan on
+            // every volume the item is on, the record was made for those volumes, and none of
+            // the folders it watched is named as the parent of a journal record since then.
+            let answered = volumes[i].iter().all(|v| changed.contains_key(v));
+            if answered
+                && let Some(rec) = c.items.get(&it.id)
+            {
+                let quiet = rec.volumes == volumes[i]
+                    && rec.numbers.len() == it.dirs.len()
+                    && !rec.frns.is_empty()
+                    && !rec.frns.iter().any(|f| {
+                        *f == 0 || rec.volumes.iter().any(|v| changed.get(v).is_some_and(|s| s.contains(f)))
+                    });
+                // the folders there today must be the very folders the walk counted: a folder
+                // replaced by another at the same path has a different FRN, and changes in the
+                // new one would be recorded under an FRN the record does not watch
+                let same_folders = quiet
+                    && rec.tops.len() == it.dirs.len()
+                    && rec.tops.iter().zip(&it.dirs).all(|(t, d)| *t != 0 && dir_frn(d) == Some(*t));
+                if same_folders {
+                    from_cache[i] = Some(rec.numbers.clone());
+                    continue;
+                }
+            }
+            // about to be walked: name the folders themselves now, so the next scan can tell in
+            // one open each whether they are still the same folders
+            let mut w = Frns::new();
+            let mut tops = Vec::with_capacity(it.dirs.len());
+            for d in &it.dirs {
+                let f = dir_frn(d);
+                w.add(f);
+                tops.push(f.unwrap_or(0));
+            }
+            if w.ok {
+                *frns[i].lock().unwrap_or_else(|e| e.into_inner()) = w;
+                tops_frn[i] = tops;
+                usn_ok[i] = true;
+            }
+        }
+    }
     let tops: Vec<Vec<Top>> = items
         .iter()
         .map(|it| {
@@ -254,50 +343,51 @@ pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>
 
     let mut initial = Vec::new();
     for (i, it) in items.iter().enumerate() {
+        if from_cache[i].is_some() {
+            continue;
+        }
         for (t, d) in it.dirs.iter().enumerate() {
-            initial.push(Job { item: i, top: t, dir: d.clone(), up: None, mtime_ns: None });
+            initial.push(Job { item: i, top: t, dir: d.clone(), up: None });
         }
     }
 
     let partial_flag = AtomicBool::new(false);
-    let (cached_dirs, listed_dirs, fresh, stat_ns): (usize, usize, Vec<(String, DirEntry)>, u64) = {
-        let wire = Wire {
-            tops: &tops,
-            filters: &filters,
-            cacheable: &cacheable,
-            cache: cache.as_deref(),
-            fresh: Mutex::new(Vec::new()),
-            cached_dirs: AtomicUsize::new(0),
-            listed_dirs: AtomicUsize::new(0),
-            stat_ns: AtomicU64::new(0),
-        };
-        if !initial.is_empty() {
-            let n = worker_count(initial.len());
-            let shared = SharedQueue {
-                queue: Mutex::new(Queue { jobs: initial.into(), active: 0, stop: false }),
-                ready: Condvar::new(),
-            };
-            std::thread::scope(|scope| {
-                for _ in 0..n {
-                    scope.spawn(|| {
-                        below_normal();
-                        walk(&shared, &wire, &partial_flag, deadline);
-                    });
-                }
-            });
-        }
-        (
-            wire.cached_dirs.load(Ordering::Acquire),
-            wire.listed_dirs.load(Ordering::Acquire),
-            std::mem::take(&mut *wire.fresh.lock().unwrap_or_else(|e| e.into_inner())),
-            wire.stat_ns.load(Ordering::Relaxed),
-        )
-    };
+    if !initial.is_empty() {
+        let wire = Wire { tops: &tops, filters: &filters, usn_ok: &usn_ok, frns: &frns };
+        let n = worker_count(initial.len());
+        let shared = SharedQueue { queue: Mutex::new(Queue { jobs: initial.into(), active: 0, stop: false }), ready: Condvar::new() };
+        std::thread::scope(|scope| {
+            for _ in 0..n {
+                scope.spawn(|| {
+                    below_normal();
+                    walk(&shared, &wire, &partial_flag, deadline);
+                });
+            }
+        });
+    }
 
     let mut found = Vec::with_capacity(items.len());
     let mut any_unfinished = false;
-    let mut items = items.into_iter();
-    for (i, item) in items.by_ref().enumerate() {
+    let mut cached_items = 0usize;
+    let mut walked_items = 0usize;
+    let mut records: HashMap<String, ItemRecord> = HashMap::with_capacity(items.len());
+    let old = cache.as_deref();
+    for (i, item) in items.into_iter().enumerate() {
+        if let Some(numbers) = &from_cache[i] {
+            let dirs: Vec<DirStat> =
+                item.dirs.iter().zip(numbers).map(|(d, n)| DirStat { dir: d.clone(), bytes: n.bytes, files: n.files }).collect();
+            let bytes = numbers.iter().map(|n| n.bytes).sum();
+            let files = numbers.iter().map(|n| n.files).sum();
+            cached_items += 1;
+            if let Some(rec) = old.and_then(|c| c.items.get(&item.id)) {
+                records.insert(item.id.clone(), rec.clone());
+            }
+            found.push(Found { item, dirs, bytes, files, running: running[i] });
+            continue;
+        }
+        if usn_ok[i] {
+            walked_items += 1;
+        }
         let done = tops[i].iter().all(|t| t.pending.load(Ordering::Acquire) == 0);
         if !done {
             any_unfinished = true;
@@ -311,26 +401,40 @@ pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>
             .collect();
         let bytes = dirs.iter().map(|d| d.bytes).sum();
         let files = dirs.iter().map(|d| d.files).sum();
+        if usn_ok[i] {
+            // the record is only written whole: every folder the walk needed was opened and
+            // named, and at least the folders' own parents were
+            let w = frns[i].lock().unwrap_or_else(|e| e.into_inner());
+            let mut list: Vec<u64> = Vec::with_capacity(w.list.len() + item.dirs.len());
+            list.extend_from_slice(&w.list);
+            // the folders themselves were added as they were opened; nothing missing here
+            if w.ok && !list.is_empty() {
+                records.insert(
+                    item.id.clone(),
+                    ItemRecord {
+                        volumes: volumes[i].clone(),
+                        numbers: dirs.iter().map(|d| DirNumbers { bytes: d.bytes, files: d.files }).collect(),
+                        tops: tops_frn[i].clone(),
+                        frns: list,
+                    },
+                );
+            }
+        }
         found.push(Found { item, dirs, bytes, files, running: running[i] });
     }
-    if cache.is_some() && std::env::var_os("RUSTYSWEEP_TIMING").is_some() {
-        eprintln!(
-            "cache: folders from cache={} listed={} stat time={} ms (summed over workers)",
-            cached_dirs,
-            listed_dirs,
-            stat_ns / 1_000_000
-        );
-    }
     let partial = partial_flag.load(Ordering::Acquire) || any_unfinished;
+    let had_cache = cache.is_some();
     if let Some(c) = cache
         && !partial
     {
-        // a whole scan knows every folder it covers, so the cache becomes exactly what it saw
-        let mut entries = std::collections::HashMap::with_capacity(fresh.len());
-        entries.extend(fresh);
-        c.replace(entries);
+        // a whole scan knows every item it covers, so the cache becomes exactly what it saw
+        c.items = records;
+        c.journals = journals.into_iter().collect();
     }
-    Report { found, partial, cached_dirs, listed_dirs }
+    if had_cache && std::env::var_os("RUSTYSWEEP_TIMING").is_some() {
+        eprintln!("cache: items from cache={} walked={}", cached_items, walked_items);
+    }
+    Report { found, partial, cached_items, walked_items }
 }
 
 /// Sizes every item, keeping the folder numbers in the cache file at `cache_path` for the next
@@ -348,17 +452,67 @@ pub fn scan_with_cache(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenPr
     report
 }
 
+/// What one item's walk has collected for the cache: the file reference numbers of the folders
+/// it opened, and whether every folder it had to name could be. An open that fails leaves a
+/// hole in the watch set, and an item with a hole is never served from the cache.
+struct Frns {
+    list: Vec<u64>,
+    ok: bool,
+}
+
+impl Frns {
+    fn new() -> Frns {
+        Frns { list: Vec::new(), ok: true }
+    }
+
+    fn add(&mut self, frn: Option<u64>) {
+        match frn {
+            Some(f) if f != 0 => self.list.push(f),
+            _ => self.ok = false,
+        }
+    }
+}
+
+/// The file reference number of an open folder: the low 64 bits of its 128-bit file id, which on
+/// NTFS is the FRN the change journal records name as a parent. `None` when the query fails.
+#[cfg(windows)]
+fn handle_frn(h: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::{FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO};
+    let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(h, FileIdInfo, &mut info as *mut _ as *mut _, std::mem::size_of::<FILE_ID_INFO>() as u32)
+    };
+    if ok == 0 {
+        return None;
+    }
+    let mut low = [0u8; 8];
+    low.copy_from_slice(&info.FileId.Identifier[..8]);
+    let frn = u64::from_le_bytes(low);
+    (frn != 0).then_some(frn)
+}
+
+/// The FRN of a folder by its path: opened for the one query and closed straight away.
+#[cfg(windows)]
+fn dir_frn(dir: &Path) -> Option<u64> {
+    let h = open_path(dir)?;
+    let out = handle_frn(h);
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+    out
+}
+
+/// Everywhere else there is no FRN to ask for, and no journal to ask either.
+#[cfg(not(windows))]
+fn dir_frn(_dir: &Path) -> Option<u64> {
+    None
+}
+
 /// What the workers share besides the queue.
 struct Wire<'a> {
     tops: &'a [Vec<Top>],
     filters: &'a [Filter],
-    cacheable: &'a [bool],
-    cache: Option<&'a SizeCache>,
-    /// Folders this scan confirmed or listed, to become the cache file when it finishes whole.
-    fresh: Mutex<Vec<(String, DirEntry)>>,
-    cached_dirs: AtomicUsize,
-    listed_dirs: AtomicUsize,
-    stat_ns: AtomicU64,
+    /// Items whose folders are being collected for the cache.
+    usn_ok: &'a [bool],
+    frns: &'a [Mutex<Frns>],
 }
 
 struct SharedQueue {
@@ -372,8 +526,8 @@ impl SharedQueue {
     }
 }
 
-/// One folder a worker takes: served from the size cache when its own last-write time has not
-/// moved, listed and added up otherwise. Either way its subfolders are pushed back on the queue.
+/// One folder a worker takes: listed and added up, its subfolders pushed back on the queue, and
+/// its FRN put in its item's watch set when that item is being collected for the cache.
 fn walk(shared: &SharedQueue, wire: &Wire<'_>, partial: &AtomicBool, deadline: Instant) {
     let mut entries: Vec<Entry> = Vec::with_capacity(512);
     loop {
@@ -407,98 +561,64 @@ fn walk(shared: &SharedQueue, wire: &Wire<'_>, partial: &AtomicBool, deadline: I
         }
 
         let filter = &wire.filters[job.item];
-        let can_cache = wire.cacheable[job.item];
-        // The folder's own last-write time: the parent's listing gave it when the folder was just
-        // read, otherwise one stat. 0 means unknown, and a folder without a time is always listed.
-        let mtime_ns = match job.mtime_ns {
-            Some(m) => m,
-            None if can_cache => {
-                let t0 = Instant::now();
-                let m = stat_dir_mtime_ns(&job.dir);
-                wire.stat_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                m
-            }
-            None => 0,
-        };
-        let remembered = if can_cache && mtime_ns != 0 {
-            wire.cache.and_then(|c| c.get(&job.dir)).filter(|e| e.mtime == mtime_ns)
-        } else {
-            None
-        };
-
         entries.clear();
         // an unreadable or vanished folder counts as empty, not as a failed scan
         let (mut bytes, mut files) = (0u64, 0u64);
         let mut kids: Vec<Job> = Vec::new();
-        if let Some(e) = remembered {
-            wire.cached_dirs.fetch_add(1, Ordering::AcqRel);
-            bytes = e.bytes;
-            files = e.files;
-            for name in &e.subdirs {
-                kids.push(Job { item: job.item, top: job.top, dir: job.dir.join(name), up: None, mtime_ns: None });
-            }
-            if can_cache {
-                wire.fresh.lock().unwrap_or_else(|e| e.into_inner()).push((cache::key(&job.dir), e.clone()));
-            }
-        } else {
-            let mut subdirs: Vec<String> = Vec::new();
-            let mut listed = false;
-            #[cfg(windows)]
-            {
-                use std::os::windows::ffi::OsStringExt as _;
-                let held = open_job(&job.dir, job.up.as_ref());
-                if let Some(h) = &held {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt as _;
+            let held = open_job(&job.dir, job.up.as_ref());
+            match &held {
+                Some(h) => {
+                    if wire.usn_ok[job.item] {
+                        let frn = handle_frn(h.0);
+                        wire.frns[job.item].lock().unwrap_or_else(|e| e.into_inner()).add(frn);
+                    }
                     list_handle(h.0, &mut entries);
-                    listed = true;
                 }
-                for e in &entries {
-                    if e.is_dir {
-                        let name = String::from_utf16_lossy(&e.name);
-                        if !filter.keep.is_empty() && filter.kept_dir(&name) {
-                            continue;
-                        }
-                        subdirs.push(name);
-                        if let Some(h) = &held {
-                            kids.push(Job {
-                                item: job.item,
-                                top: job.top,
-                                dir: job.dir.join(std::ffi::OsString::from_wide(&e.name)),
-                                up: Some(Up { parent: Arc::clone(h), name: e.name.clone() }),
-                                mtime_ns: Some(e.modified_ns),
-                            });
-                        }
-                    } else if !filter.too_new(e.modified, e.created) {
-                        bytes += e.len;
-                        files += 1;
-                    }
-                }
-                // `held` drops here; the child jobs keep the handle alive through their `Arc`
-            }
-            #[cfg(not(windows))]
-            {
-                list_dir(&job.dir, &mut entries);
-                listed = true;
-                for e in &entries {
-                    if e.is_dir {
-                        let name = e.path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default().to_string();
-                        if filter.kept_dir(&name) {
-                            continue;
-                        }
-                        subdirs.push(name);
-                        kids.push(Job { item: job.item, top: job.top, dir: e.path.clone(), up: None, mtime_ns: Some(e.modified_ns) });
-                    } else if !filter.too_new(e.modified, e.created) {
-                        bytes += e.len;
-                        files += 1;
+                // a folder that cannot be opened has no name in the watch set, and a folder not
+                // watched could change without the journal saying so: the item is not cached
+                None => {
+                    if wire.usn_ok[job.item] {
+                        wire.frns[job.item].lock().unwrap_or_else(|e| e.into_inner()).ok = false;
                     }
                 }
             }
-            if can_cache {
-                wire.listed_dirs.fetch_add(1, Ordering::AcqRel);
-                if listed && mtime_ns != 0 {
-                    wire.fresh.lock().unwrap_or_else(|e| e.into_inner()).push((
-                        cache::key(&job.dir),
-                        DirEntry { mtime: mtime_ns, bytes, files, subdirs },
-                    ));
+            for e in &entries {
+                if e.is_dir {
+                    let name = String::from_utf16_lossy(&e.name);
+                    if !filter.keep.is_empty() && filter.kept_dir(&name) {
+                        continue;
+                    }
+                    if let Some(h) = &held {
+                        kids.push(Job {
+                            item: job.item,
+                            top: job.top,
+                            dir: job.dir.join(std::ffi::OsString::from_wide(&e.name)),
+                            up: Some(Up { parent: Arc::clone(h), name: e.name.clone() }),
+                        });
+                    }
+                } else if !filter.too_new(e.modified, e.created) {
+                    bytes += e.len;
+                    files += 1;
+                }
+            }
+            // `held` drops here; the child jobs keep the handle alive through their `Arc`
+        }
+        #[cfg(not(windows))]
+        {
+            list_dir(&job.dir, &mut entries);
+            for e in &entries {
+                if e.is_dir {
+                    let name = e.path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default().to_string();
+                    if filter.kept_dir(&name) {
+                        continue;
+                    }
+                    kids.push(Job { item: job.item, top: job.top, dir: e.path.clone(), up: None });
+                } else if !filter.too_new(e.modified, e.created) {
+                    bytes += e.len;
+                    files += 1;
                 }
             }
         }
@@ -519,44 +639,6 @@ fn walk(shared: &SharedQueue, wire: &Wire<'_>, partial: &AtomicBool, deadline: I
         top.pending.fetch_sub(1, Ordering::AcqRel);
         shared.ready.notify_all();
     }
-}
-
-/// A folder's own last-write time in nanoseconds since the Unix epoch, from one stat: 0 when it
-/// is gone, is not a plain folder (a link is never followed), or has no usable time.
-#[cfg(windows)]
-fn stat_dir_mtime_ns(dir: &Path) -> u64 {
-    use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesExW, GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA};
-
-    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-
-    // GetFileAttributesExW is one query with no open handle: the same attributes a listing gives,
-    // at a fraction of an open's cost, which is what makes reading 100,000 folder times affordable.
-    let wide = verbatim(dir);
-    let mut data: WIN32_FILE_ATTRIBUTE_DATA = unsafe { std::mem::zeroed() };
-    let ok = unsafe { GetFileAttributesExW(wide.as_ptr(), GetFileExInfoStandard, &mut data as *mut _ as *mut _) };
-    if ok == 0 {
-        return 0;
-    }
-    if data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 || data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return 0;
-    }
-    let ft = (i64::from(data.ftLastWriteTime.dwHighDateTime) << 32) | i64::from(data.ftLastWriteTime.dwLowDateTime);
-    filetime_to_unix_ns(ft)
-}
-
-/// Everywhere else, the standard stat.
-#[cfg(not(windows))]
-fn stat_dir_mtime_ns(dir: &Path) -> u64 {
-    let Ok(m) = std::fs::symlink_metadata(dir) else { return 0 };
-    if m.file_type().is_symlink() || !m.is_dir() {
-        return 0;
-    }
-    m.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
 }
 
 /// Whether subdirectories are opened from their parent's handle (the default; see the module
@@ -587,13 +669,16 @@ fn open_job(dir: &Path, up: Option<&Up>) -> Option<Arc<DirHandle>> {
 fn open_path(dir: &Path) -> Option<windows_sys::Win32::Foundation::HANDLE> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
     };
     let wide = verbatim(dir);
     let h = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            FILE_LIST_DIRECTORY,
+            // FILE_READ_ATTRIBUTES is what the FRN query (FileIdInfo) on the handle needs; a
+            // directory access that includes listing grants it too
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
             OPEN_EXISTING,
@@ -611,7 +696,9 @@ fn open_path(dir: &Path) -> Option<windows_sys::Win32::Foundation::HANDLE> {
 #[cfg(windows)]
 fn open_child(parent: windows_sys::Win32::Foundation::HANDLE, name: &[u16]) -> Option<windows_sys::Win32::Foundation::HANDLE> {
     use windows_sys::Win32::Foundation::{HANDLE, UNICODE_STRING};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
+    };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::{
@@ -640,7 +727,7 @@ fn open_child(parent: windows_sys::Win32::Foundation::HANDLE, name: &[u16]) -> O
     let status = unsafe {
         NtCreateFile(
             &mut h,
-            FILE_LIST_DIRECTORY | SYNCHRONIZE,
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             &attrs,
             &mut iosb,
             std::ptr::null(),
@@ -663,16 +750,6 @@ pub(crate) fn filetime_to_unix(ft: i64) -> u64 {
         return 0;
     }
     ((ft - EPOCH_DIFF) / 10_000_000) as u64
-}
-
-/// The same `FILETIME` in nanoseconds since the Unix epoch, which keeps the 100 ns steps: the
-/// size cache tells one write from the next by this, and two writes in one second are common.
-pub(crate) fn filetime_to_unix_ns(ft: i64) -> u64 {
-    const EPOCH_DIFF: i64 = 116_444_736_000_000_000;
-    if ft <= EPOCH_DIFF {
-        return 0;
-    }
-    ((ft - EPOCH_DIFF) as u64).saturating_mul(100)
 }
 
 /// Lists one open directory into `out`. Entries that are links (reparse points, symlinks) are
@@ -707,7 +784,6 @@ fn list_handle(h: windows_sys::Win32::Foundation::HANDLE, out: &mut Vec<Entry>) 
                     is_dir,
                     len: if is_dir { 0 } else { info.EndOfFile.max(0) as u64 },
                     modified: filetime_to_unix(info.LastWriteTime),
-                    modified_ns: filetime_to_unix_ns(info.LastWriteTime),
                     created: filetime_to_unix(info.CreationTime),
                 });
             }
@@ -748,11 +824,9 @@ fn list_dir(dir: &Path, out: &mut Vec<Entry>) {
         }
         let Ok(md) = e.metadata() else { continue };
         let secs = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-        let nanos = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos().min(u128::from(u64::MAX)) as u64).unwrap_or(0);
         let modified = secs(md.modified());
-        let modified_ns = nanos(md.modified());
         let created = secs(md.created());
-        out.push(Entry { path: e.path(), is_dir: md.is_dir(), len: if md.is_dir() { 0 } else { md.len() }, modified, modified_ns, created });
+        out.push(Entry { path: e.path(), is_dir: md.is_dir(), len: if md.is_dir() { 0 } else { md.len() }, modified, created });
     }
 }
 

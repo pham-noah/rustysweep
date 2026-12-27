@@ -713,47 +713,83 @@ fn a_fresh_file_whose_write_time_came_from_a_zip_stays() {
 }
 
 #[test]
-fn a_repeat_scan_serves_an_unchanged_folder_from_the_cache_and_lists_only_what_moved() {
-    let f = Fixture::new("size-cache");
+fn a_repeat_scan_serves_an_untouched_item_from_the_cache_and_walks_what_the_journal_names() {
+    let f = Fixture::new("usn-cache");
     brave_fixture(&f);
     let roots = f.roots();
-    let items = discover::discover(&roots, &[]);
-    let brave = find(&items, "chromium:").clone();
+    if rs_core::usn::query(&rs_core::usn::volume_of(&roots.local_app_data)).is_none() {
+        eprintln!("no readable change journal on this volume; the cache test has nothing to ask");
+        return;
+    }
+    let table = rules::parse(
+        "[[rule]]\nid = \"other\"\ngroup = \"dev\"\ntitle = \"Other\"\npath = '%LOCALAPPDATA%\\OtherCache'\n",
+        &roots,
+    )
+    .unwrap();
+    f.put("LocalAppData/OtherCache/x.bin", &[3u8; 500]);
+    let all = discover::discover(&roots, &table);
+    let brave = find(&all, "chromium:").clone();
+    let items: Vec<Item> = vec![brave.clone(), find(&all, "rule:other").clone()];
     let cache_path = rs_core::cache::path_for(&roots);
     let bytes_of = |r: &scan::Report| r.found.iter().find(|x| x.item.id == brave.id).unwrap().bytes;
     let total = 100 + 200 + 40 + 7;
 
-    // nothing remembered yet: every folder is listed, and the cache file is left for the next scan
+    // nothing remembered yet: both items are walked, and the cache file is left for the next scan
     let cold = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
     assert_eq!(bytes_of(&cold), total);
-    assert_eq!((cold.cached_dirs, cold.listed_dirs > 0), (0, true), "a cold scan lists every folder");
+    assert_eq!((cold.cached_items, cold.walked_items), (0, 2), "a cold scan walks every item");
     assert!(cache_path.is_file(), "the cache file is written after a whole scan");
+    let saved = rs_core::cache::SizeCache::load(&cache_path);
+    let rec = saved.items.get(&brave.id).expect("the item is remembered");
+    assert!(!rec.frns.is_empty() && rec.frns.iter().all(|f| *f != 0), "the folders the walk opened are remembered by FRN");
+    assert_eq!(rec.volumes, vec![rs_core::usn::volume_of(&roots.local_app_data)]);
 
-    // nothing touched: the same numbers without listing a single folder
+    // nothing touched since: the journal names none of the item's folders, so nothing is opened
     let warm = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
     assert_eq!(bytes_of(&warm), total);
-    assert!(warm.cached_dirs > 0 && warm.listed_dirs == 0, "cached={} listed={}", warm.cached_dirs, warm.listed_dirs);
+    assert_eq!((warm.cached_items, warm.walked_items), (2, 0), "cached={} walked={}", warm.cached_items, warm.walked_items);
 
-    // a file rewritten in place moves no folder time, so the repeat scan trusts the number it
-    // remembered: the number is behind, and the next changed folder is what corrects it
+    // A file rewritten in place moves no folder's last-write time, which a time check would miss;
+    // the journal records the write against the folder it happened in. Give the record a moment.
+    let mut rewritten = warm;
     fs::write(f.path(&format!("{BRAVE}/Default/Cache/Cache_Data/a")), &[1u8; 400]).unwrap();
-    let stale = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
-    assert_eq!(bytes_of(&stale), total, "an in-place rewrite moves no folder time, so the cached number stands");
+    for _ in 0..30 {
+        rewritten = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
+        if rewritten.cached_items < 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(bytes_of(&rewritten), 400 + 200 + 40 + 7, "an in-place rewrite is seen");
+    assert_eq!((rewritten.cached_items, rewritten.walked_items), (1, 1), "only the item the journal names is walked again");
 
-    // a file added to that folder moves its time: it is listed again, the folders around it are not
+    // quiet again, then a file added deep inside is a change in the one folder it landed in
+    let quiet = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
+    assert_eq!(quiet.cached_items, 2);
     f.put(&format!("{BRAVE}/Default/Cache/Cache_Data/c"), &[5u8; 25]);
     let fresh = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
     assert_eq!(bytes_of(&fresh), 400 + 25 + 200 + 40 + 7);
-    assert!(fresh.cached_dirs >= 4, "cached={} listed={}", fresh.cached_dirs, fresh.listed_dirs);
-    assert!(fresh.listed_dirs >= 1, "the changed folder is listed again");
+    assert_eq!((fresh.cached_items, fresh.walked_items), (1, 1));
 
     // an item with an age filter is never served from the cache: its totals depend on the clock
-    let table = rules::parse("[[rule]]\nid = \"aged\"\ngroup = \"dev\"\ntitle = \"Aged\"\npath = '%LOCALAPPDATA%\\Aged'\nmin_age_days = 7\n", &roots).unwrap();
+    let aged_table = rules::parse(
+        "[[rule]]\nid = \"aged\"\ngroup = \"dev\"\ntitle = \"Aged\"\npath = '%LOCALAPPDATA%\\Aged'\nmin_age_days = 7\n",
+        &roots,
+    )
+    .unwrap();
     f.put("LocalAppData/Aged/old.bin", &[9u8; 80]);
-    // the fixture's Brave profile is found again beside it; only the rule's item is asked about here
-    let aged: Vec<Item> = vec![find(&discover::discover(&roots, &table), "rule:aged").clone()];
+    let aged: Vec<Item> = vec![find(&discover::discover(&roots, &aged_table), "rule:aged").clone()];
     let mut cache = rs_core::cache::SizeCache::load(&cache_path);
     let first = scan::scan_cached(aged.clone(), BUDGET, Arc::new(NeverOpen), Some(&mut cache));
     let second = scan::scan_cached(aged, BUDGET, Arc::new(NeverOpen), Some(&mut cache));
-    assert_eq!((first.found.len(), first.cached_dirs, second.cached_dirs), (1, 0, 0), "the age-filtered item is listed both times");
+    assert_eq!((first.found.len(), first.cached_items, second.cached_items), (1, 0, 0), "the age-filtered item is walked both times");
+
+    // a cache file whose journal position is older than the journal can answer for sends the
+    // scan back to walking: nothing is served from a journal that wrapped or was recreated
+    let mut c = rs_core::cache::SizeCache::load(&cache_path);
+    for cp in c.journals.values_mut() {
+        cp.journal_id ^= 0x5555;
+    }
+    let after_loss = scan::scan_cached(items.clone(), BUDGET, Arc::new(NeverOpen), Some(&mut c));
+    assert_eq!((after_loss.cached_items, after_loss.walked_items), (0, 2), "a journal that cannot answer means a whole walk");
 }

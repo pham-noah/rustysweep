@@ -11,7 +11,7 @@
 
 <table align="center">
   <tr>
-    <td align="center" width="25%"><h3>3–4 s</h3>to scan 430,000 files<br><sub>50,000 folders, on one PC</sub></td>
+    <td align="center" width="25%"><h3>Under 1 s</h3>to scan again<br><sub>3–4 s the first time, after that only what changed</sub></td>
     <td align="center" width="25%"><h3>One number</h3>then one button<br><sub>Free up space, confirm, done</sub></td>
     <td align="center" width="25%"><h3>0</h3>profile files touched<br><sub>history, cookies, passwords stay</sub></td>
     <td align="center" width="25%"><h3>No admin</h3>rights ever asked<br><sub>runs as you, from its own folder</sub></td>
@@ -56,13 +56,15 @@ Programs are found by the layout of their folders, not by a list of names, so a 
 build is still picked up. Sizes come from the directory listing itself (no second lookup per file),
 walked by eight threads a step below normal priority, so the window stays smooth while they run.
 
-A repeat scan keeps what the last one saw in each cache folder
-(`%LOCALAPPDATA%\rustysweep\sizecache.bin`) and trusts a folder's remembered number again only
-while its own last-write time is unchanged; folders that moved are listed again. A file rewritten
-in place does not move a folder's time, so that folder can read one size behind until something in
-it is added or removed; what is deleted and what the result reports always come from the cleaner
-itself. `RUSTYSWEEP_NO_CACHE=1` turns the cache off, and `--uninstall` removes it with the rest of
-the program's data.
+A repeat scan does not list untouched caches again. The last scan leaves, in
+`%LOCALAPPDATA%\rustysweep\sizecache.bin`, each item's numbers, the file reference numbers of the
+folders it counted and where the volume's NTFS change journal stood. The next scan asks the journal
+what happened since, without administrator rights and without file names: an item none of the
+records point into answers from the cache with no folder opened, and an item the journal names is
+walked again, so a file rewritten in place is still noticed. A volume whose journal cannot answer
+(not NTFS, a journal never created or wrapped past the saved position) is walked as before. What is
+deleted and what the result reports always come from the cleaner itself. `RUSTYSWEEP_NO_CACHE=1`
+turns the cache off, and `--uninstall` removes it with the rest of the program's data.
 
 ## Screenshots
 
