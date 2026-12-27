@@ -99,11 +99,17 @@ switch; the rest are switched as you, with no elevation.
 
 ## Screenshots
 
-The window in rustyfiles' dark look and its light look, both over HyperGlass (accent `#5CA9E3`):
+The window in rustyfiles' dark look and its light look (accent `#5CA9E3`), on its three pages:
 
 | Dark | Light |
 |---|---|
-| <img src="assets/screenshot-dark.png" alt="RustySweep, dark"> | <img src="assets/screenshot-light.png" alt="RustySweep, light"> |
+| <img src="assets/screenshot-dark.png" alt="RustySweep, Disk, dark"> | <img src="assets/screenshot-light.png" alt="RustySweep, Disk, light"> |
+| <img src="assets/screenshot-memory-dark.png" alt="RustySweep, Memory, dark"> | <img src="assets/screenshot-memory-light.png" alt="RustySweep, Memory, light"> |
+| <img src="assets/screenshot-startup-dark.png" alt="RustySweep, Startup, dark"> | <img src="assets/screenshot-startup-light.png" alt="RustySweep, Startup, light"> |
+
+Disk, Memory and Startup, row by row. The two Disk shots are the earlier pair; the Memory and
+Startup shots use Mica for the dark look and a solid ground for the light one, because a
+translucent material has no backdrop behind it in a window-only capture.
 
 One number, one button. The big figure is what can be freed right now; **Free up space** asks to
 confirm the amount and then frees it. Under it the line counts what was looked at and how long the
