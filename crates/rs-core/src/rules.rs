@@ -2,7 +2,7 @@
 //! is embedded in the program. A rule that names a protected folder is refused when the table is
 //! read, before it can ever be shown to anyone.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -93,6 +93,28 @@ pub fn parse(text: &str, roots: &Roots) -> Result<Vec<Rule>, String> {
 /// every folder that matches (`%LOCALAPPDATA%\JetBrains\*\caches` is each installed IDE's caches).
 /// Links are never matched, so a junction cannot lead the cleaner elsewhere.
 pub fn resolve(r: &Rule, roots: &Roots) -> Vec<PathBuf> {
+    let mut nobody = Nobody;
+    resolve_asked(r, roots, &mut nobody)
+}
+
+/// Told each path a rule's resolution asks the filesystem about, so a cached discovery can tell
+/// later whether the answer would still be the same.
+pub trait Asked {
+    /// A question about whether `path` is there and what it is; the listing of its deepest
+    /// existing parent is what answers it.
+    fn ask(&mut self, path: &Path);
+}
+
+/// A listener that cares nothing, for callers that are not collecting.
+struct Nobody;
+
+impl Asked for Nobody {
+    fn ask(&mut self, _path: &Path) {}
+}
+
+/// Resolves like `resolve`, telling `asked` about every folder it consults. A path without a `*`
+/// is returned as written without touching the filesystem.
+pub fn resolve_asked(r: &Rule, roots: &Roots, asked: &mut dyn Asked) -> Vec<PathBuf> {
     let Ok(p) = expand(&r.path, roots) else { return Vec::new() };
     let comps: Vec<std::path::Component> = p.components().collect();
     let Some(star) = comps.iter().position(|c| c.as_os_str() == "*") else {
@@ -107,6 +129,7 @@ pub fn resolve(r: &Rule, roots: &Roots) -> Vec<PathBuf> {
         tail.push(c.as_os_str());
     }
     let mut out = Vec::new();
+    asked.ask(&parent);
     let Ok(rd) = std::fs::read_dir(&parent) else { return out };
     for e in rd.flatten() {
         let d = e.path();
@@ -114,6 +137,7 @@ pub fn resolve(r: &Rule, roots: &Roots) -> Vec<PathBuf> {
             continue;
         }
         let cand = d.join(&tail);
+        asked.ask(&cand);
         if cand.is_dir() && !crate::platform::is_reparse(&cand) {
             out.push(cand);
         }

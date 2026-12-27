@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rs_core::scan::{self, RealProbe};
-use rs_core::{discover, rules, Group, Roots};
+use rs_core::{rules, Group, Roots};
 use serde_json::json;
 
 const SCAN_BUDGET: Duration = Duration::from_secs(30);
@@ -131,21 +131,17 @@ fn run_scan(json_out: bool, budget: Duration) -> i32 {
         }
     };
     let timing = std::env::var_os("RUSTYSWEEP_TIMING").is_some();
-    let t0 = std::time::Instant::now();
-    // a cache set to "never clean this" in the window is not counted here either
+    // a cache set to "never clean this" in the window is not shown here either: the sweep sizes
+    // everything it finds and the excluded ones are dropped from the report
     let settings = rs_core::settings::Settings::load(&settings_path(&roots));
-    let items: Vec<_> = discover::discover(&roots, &table).into_iter().filter(|it| !settings.is_excluded(&it.id)).collect();
-    if timing {
-        eprintln!("discover: {} ms, {} items", t0.elapsed().as_millis(), items.len());
-    }
-    let t1 = std::time::Instant::now();
-    let report = scan::scan_with_cache(items, budget, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
+    let mut report = rs_core::sweep::sweep(&roots, &table, budget, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
+    report.found.retain(|f| !settings.is_excluded(&f.item.id));
     if timing {
         eprintln!(
-            "scan: {} ms, {} items, partial={}, items from cache={}, walked={}",
-            t1.elapsed().as_millis(),
+            "sweep: {} items, partial={}, discovery from cache={}, items from cache={}, walked={}",
             report.found.len(),
             report.partial,
+            report.discovery_cached,
             report.cached_items,
             report.walked_items
         );

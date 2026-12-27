@@ -20,7 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The on-disk version. A file with any other first bytes is ignored, as if there were none.
-const MAGIC: &[u8] = b"RSSIZE2";
+const MAGIC: &[u8] = b"RSSIZE4";
 
 /// What one of an item's cache folders added up to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,11 +53,37 @@ pub struct Checkpoint {
     pub next_usn: i64,
 }
 
-/// Everything a repeat scan may reuse, keyed by item id and by volume root.
+/// What discovery's walk found and what would make it wrong: the roots and rule table it was
+/// found for, the folders (by FRN) the walk listed or asked about, the volumes they sit on, and
+/// the skeleton it found (which folders hold a candidate) as JSON. The items themselves are
+/// derived from the skeleton again on every sweep, cheaply, so they are not kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveryRecord {
+    /// The roots it was found in, joined; a different value means the skeleton is for another
+    /// set of folders.
+    pub roots_key: String,
+    /// A fingerprint of the rule table it was found with.
+    pub rules_key: u64,
+    /// The volumes its watched folders sit on.
+    pub volumes: Vec<String>,
+    /// The folders the walk listed, where only a folder created, deleted or renamed in one of
+    /// them changes what the walk decides. A folder it could not read is not here: see
+    /// `unreadable`.
+    pub frns: Vec<u64>,
+    /// Folders the walk could not open at all. Each of these is tried again on every sweep, and
+    /// if one opens the walk runs: something that could not be read may hold a browser.
+    pub unreadable: Vec<String>,
+    /// The walk's result (the candidate folders by kind) as JSON.
+    pub found_json: Vec<u8>,
+}
+
+/// Everything a repeat scan may reuse, keyed by item id and by volume root, plus the discovery
+/// result of the last sweep.
 #[derive(Clone, Debug, Default)]
 pub struct SizeCache {
     pub items: HashMap<String, ItemRecord>,
     pub journals: HashMap<String, Checkpoint>,
+    pub discovery: Option<DiscoveryRecord>,
 }
 
 impl SizeCache {
@@ -110,6 +136,28 @@ impl SizeCache {
                 out.extend_from_slice(&f.to_le_bytes());
             }
         }
+        match &self.discovery {
+            None => out.push(0),
+            Some(d) => {
+                out.push(1);
+                put_str(&mut out, &d.roots_key);
+                out.extend_from_slice(&d.rules_key.to_le_bytes());
+                out.extend_from_slice(&(d.volumes.len() as u32).to_le_bytes());
+                for v in &d.volumes {
+                    put_str(&mut out, v);
+                }
+                out.extend_from_slice(&(d.frns.len() as u32).to_le_bytes());
+                for f in &d.frns {
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
+                out.extend_from_slice(&(d.unreadable.len() as u32).to_le_bytes());
+                for u in &d.unreadable {
+                    put_str(&mut out, u);
+                }
+                out.extend_from_slice(&(d.found_json.len() as u32).to_le_bytes());
+                out.extend_from_slice(&d.found_json);
+            }
+        }
         out
     }
 
@@ -153,7 +201,32 @@ impl SizeCache {
             }
             items.insert(id, ItemRecord { volumes, numbers, tops, frns });
         }
-        Some(SizeCache { items, journals })
+        let discovery = match *r.take(1)?.first()? {
+            0 => None,
+            1 => {
+                let roots_key = r.text()?;
+                let rules_key = r.u64()?;
+                let nvol = r.u32()? as usize;
+                let mut volumes = Vec::with_capacity(nvol.min(8));
+                for _ in 0..nvol {
+                    volumes.push(r.text()?);
+                }
+                let nfrn = r.u32()? as usize;
+                let mut frns = Vec::with_capacity(nfrn.min(1 << 20));
+                for _ in 0..nfrn {
+                    frns.push(r.u64()?);
+                }
+                let nun = r.u32()? as usize;
+                let mut unreadable = Vec::with_capacity(nun.min(1 << 12));
+                for _ in 0..nun {
+                    unreadable.push(r.text()?);
+                }
+                let found_json = r.bytes()?.to_vec();
+                Some(DiscoveryRecord { roots_key, rules_key, volumes, frns, unreadable, found_json })
+            }
+            _ => return None,
+        };
+        Some(SizeCache { items, journals, discovery })
     }
 
     /// Reads the cache file; a missing, unreadable or foreign file is simply an empty cache.
@@ -203,6 +276,11 @@ impl<'a> Rd<'a> {
         let n = self.u32()? as usize;
         Some(String::from_utf8_lossy(self.take(n)?).into_owned())
     }
+
+    fn bytes(&mut self) -> Option<&'a [u8]> {
+        let n = self.u32()? as usize;
+        self.take(n)
+    }
 }
 
 /// Where the cache file lives: `%LOCALAPPDATA%\rustysweep\sizecache.bin`.
@@ -250,6 +328,19 @@ mod tests {
         assert_eq!(back.journals.get(r"C:\"), c.journals.get(r"C:\"));
         assert_eq!(back.items.get("rule:uv-cache"), c.items.get("rule:uv-cache"));
         assert_eq!(back.items.get("rule:temp").unwrap().volumes, vec![r"C:\".to_string(), r"F:\".to_string()]);
+        assert_eq!(back.discovery, None, "a cache with no discovery record reads back with none");
+
+        c.discovery = Some(DiscoveryRecord {
+            roots_key: "C:\\Users\\Noah\\AppData\\Local\nC:\\Users\\Noah\\AppData\\Roaming".to_string(),
+            rules_key: 0x9e37_79b9_7f4a_7c15,
+            volumes: vec![r"C:\".to_string()],
+            frns: vec![0x1400_0000_0530_2aa, 0x1400_0000_0531_b6],
+            unreadable: vec![r"C:\Users\Noah\AppData\Local\hermes\telemetry\shared_metrics".to_string()],
+            found_json: br#"[{"id":"rule:temp"}]"#.to_vec(),
+        });
+        let back = SizeCache::decode(&c.encode()).expect("a cache with a discovery record reads back too");
+        assert_eq!(back.discovery, c.discovery);
+        assert_eq!(back.items.len(), 2);
         assert_eq!(SizeCache::decode(b"not a cache").map(|c| c.len()), None);
         assert_eq!(SizeCache::decode(&c.encode()[..20]).map(|c| c.len()), None);
     }

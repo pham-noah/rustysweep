@@ -27,7 +27,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::cache::{self, Checkpoint, DirNumbers, ItemRecord, SizeCache};
+use crate::cache::{self, DirNumbers, ItemRecord, SizeCache};
+use crate::usn::Gate;
 use crate::{discover::Item, platform, usn};
 
 /// Whether another program holds a file open. Tests hand in their own.
@@ -80,6 +81,8 @@ pub struct Report {
     /// Cacheable items (no age or keep filter, on a volume whose journal answered) this scan
     /// walked anyway, because the journal named them or the cache had no record yet.
     pub walked_items: usize,
+    /// Set by `sweep::sweep` when the item list came from the cache without a discovery walk.
+    pub discovery_cached: bool,
 }
 
 /// How many files of a cache folder are tried for an open handle before calling the program idle.
@@ -221,12 +224,20 @@ pub fn scan(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>) -> Re
 /// its folders since the last scan (see `cache.rs`, `usn.rs`), and replacing the cache with what
 /// this scan saw when it finishes whole.
 pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>, cache: Option<&mut SizeCache>) -> Report {
+    scan_gated(items, budget, probe, cache, None)
+}
+
+/// The same, judged against journal answers `gate` already read for this sweep. Without one the
+/// scan asks the volumes its items live on itself. `sweep::sweep` passes the gate it asked
+/// before discovery, so both halves of a sweep trust the same answer and the checkpoints saved
+/// are the earliest of the sweep, taken before anything was walked.
+pub fn scan_gated(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>, cache: Option<&mut SizeCache>, gate: Option<&Gate>) -> Report {
     let deadline = Instant::now() + budget;
     if items.is_empty() {
-        return Report { found: Vec::new(), partial: false, cached_items: 0, walked_items: 0 };
+        return Report { found: Vec::new(), partial: false, cached_items: 0, walked_items: 0, discovery_cached: false };
     }
     if Instant::now() >= deadline {
-        return Report { found: Vec::new(), partial: true, cached_items: 0, walked_items: 0 };
+        return Report { found: Vec::new(), partial: true, cached_items: 0, walked_items: 0, discovery_cached: false };
     }
 
     // A running program is known from its lock files, before any sizes are read.
@@ -239,38 +250,34 @@ pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>
     // between scans, so it may come from the cache; the others are always listed.
     let cacheable: Vec<bool> = filters.iter().map(|f| f.cutoff.is_none() && f.keep.is_empty()).collect();
 
-    // What the journals say since the last scan, volume by volume. A volume in `changed`
-    // answered and may be trusted; any other is walked whole. `journals` is where each volume
-    // stands now, saved for the next scan. The position is asked for before the walk starts, so
-    // a change made while the scan runs is read again next time instead of being missed.
-    let mut journals: Vec<(String, Checkpoint)> = Vec::new();
-    let mut has_journal: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut changed: HashMap<String, std::collections::HashSet<u64>> = HashMap::new();
+    // The journal answers this scan judges against: the sweep's own when it passed one, else
+    // asked here for the volumes the items live on.
+    let own_gate;
+    let gate: Option<&Gate> = match (cache.is_some(), gate) {
+        (true, Some(g)) => Some(g),
+        (true, None) => {
+            let mut asked: Vec<String> = Vec::new();
+            for it in &items {
+                for d in &it.dirs {
+                    let v = usn::volume_of(d);
+                    if !v.is_empty() && !asked.contains(&v) {
+                        asked.push(v);
+                    }
+                }
+            }
+            own_gate = Gate::capture(cache.as_deref(), &asked);
+            Some(&own_gate)
+        }
+        _ => None,
+    };
     let mut from_cache: Vec<Option<Vec<DirNumbers>>> = vec![None; items.len()];
     let frns: Vec<Mutex<Frns>> = (0..items.len()).map(|_| Mutex::new(Frns::new())).collect();
     let mut usn_ok: Vec<bool> = vec![false; items.len()];
     let mut volumes: Vec<Vec<String>> = vec![Vec::new(); items.len()];
     let mut tops_frn: Vec<Vec<u64>> = vec![Vec::new(); items.len()];
-    if let Some(c) = cache.as_deref() {
-        let mut asked: Vec<String> = Vec::new();
-        for it in &items {
-            for d in &it.dirs {
-                let v = usn::volume_of(d);
-                if !v.is_empty() && !asked.contains(&v) {
-                    asked.push(v);
-                }
-            }
-        }
-        for v in &asked {
-            let Some(nowj) = usn::query(v) else { continue };
-            journals.push((v.clone(), Checkpoint { journal_id: nowj.id, next_usn: nowj.next }));
-            has_journal.insert(v.clone());
-            if let Some(cp) = c.journals.get(v) {
-                if let Some(ch) = usn::changed_since(v, cp.journal_id, cp.next_usn) {
-                    changed.insert(v.clone(), ch.parents);
-                }
-            }
-        }
+    if let Some(c) = cache.as_deref()
+        && let Some(g) = gate
+    {
         for (i, it) in items.iter().enumerate() {
             if !cacheable[i] {
                 continue;
@@ -279,7 +286,7 @@ pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>
             let mut ok = true;
             for d in &it.dirs {
                 let v = usn::volume_of(d);
-                if v.is_empty() || !has_journal.contains(&v) {
+                if v.is_empty() || !g.has_journal(&v) {
                     ok = false;
                     break;
                 }
@@ -294,16 +301,15 @@ pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>
             // The record stands when the journal could say what happened since the last scan on
             // every volume the item is on, the record was made for those volumes, and none of
             // the folders it watched is named as the parent of a journal record since then.
-            let answered = volumes[i].iter().all(|v| changed.contains_key(v));
+            let answered = volumes[i].iter().all(|v| g.answered(v));
             if answered
                 && let Some(rec) = c.items.get(&it.id)
             {
                 let quiet = rec.volumes == volumes[i]
                     && rec.numbers.len() == it.dirs.len()
                     && !rec.frns.is_empty()
-                    && !rec.frns.iter().any(|f| {
-                        *f == 0 || rec.volumes.iter().any(|v| changed.get(v).is_some_and(|s| s.contains(f)))
-                    });
+                    && !rec.frns.iter().any(|f| *f == 0)
+                    && !g.touched(&rec.frns);
                 // the folders there today must be the very folders the walk counted: a folder
                 // replaced by another at the same path has a different FRN, and changes in the
                 // new one would be recorded under an FRN the record does not watch
@@ -429,12 +435,14 @@ pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>
     {
         // a whole scan knows every item it covers, so the cache becomes exactly what it saw
         c.items = records;
-        c.journals = journals.into_iter().collect();
+        if let Some(g) = gate {
+            c.journals = g.checkpoints();
+        }
     }
     if had_cache && std::env::var_os("RUSTYSWEEP_TIMING").is_some() {
         eprintln!("cache: items from cache={} walked={}", cached_items, walked_items);
     }
-    Report { found, partial, cached_items, walked_items }
+    Report { found, partial, cached_items, walked_items, discovery_cached: false }
 }
 
 /// Sizes every item, keeping the folder numbers in the cache file at `cache_path` for the next
@@ -493,7 +501,7 @@ fn handle_frn(h: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
 
 /// The FRN of a folder by its path: opened for the one query and closed straight away.
 #[cfg(windows)]
-fn dir_frn(dir: &Path) -> Option<u64> {
+pub(crate) fn dir_frn(dir: &Path) -> Option<u64> {
     let h = open_path(dir)?;
     let out = handle_frn(h);
     unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
@@ -502,8 +510,55 @@ fn dir_frn(dir: &Path) -> Option<u64> {
 
 /// Everywhere else there is no FRN to ask for, and no journal to ask either.
 #[cfg(not(windows))]
-fn dir_frn(_dir: &Path) -> Option<u64> {
+pub(crate) fn dir_frn(_dir: &Path) -> Option<u64> {
     None
+}
+
+/// Lists a folder by path the way discovery reads the tree: every entry as its name and whether
+/// it is a folder, links and dot entries left out. With `with_frn` the folder's own file
+/// reference number is asked for in the same open. `None` when the folder cannot be opened.
+/// Windows only; discovery elsewhere keeps to `std::fs::read_dir`.
+#[cfg(windows)]
+pub(crate) fn list_kids(dir: &Path, with_frn: bool) -> Option<(Option<u64>, Vec<(String, bool)>)> {
+    let h = DirHandle(open_path(dir)?);
+    let id = if with_frn { handle_frn(h.0) } else { None };
+    let mut entries = Vec::new();
+    list_handle(h.0, &mut entries);
+    Some((id, entries.into_iter().map(|e| (String::from_utf16_lossy(&e.name), e.is_dir)).collect()))
+}
+
+/// A folder discovery's walk keeps open: its handle, so a subfolder is opened by name from the
+/// parent as the scan does instead of resolving a full path from the drive root again; its file
+/// reference number when asked for; and its entries as (name, is a folder), links and dot
+/// entries left out. Windows only.
+#[cfg(windows)]
+pub(crate) struct OpenDir {
+    h: DirHandle,
+    pub(crate) frn: Option<u64>,
+    pub(crate) kids: Vec<(String, bool)>,
+}
+
+#[cfg(windows)]
+impl OpenDir {
+    /// Opens the first folder of a walk by its path.
+    pub(crate) fn open(dir: &Path, want_frn: bool) -> Option<OpenDir> {
+        let h = DirHandle(open_path(dir)?);
+        OpenDir::from_handle(h, want_frn)
+    }
+
+    /// Opens and lists the subfolder `name` (UTF-16) of this folder.
+    pub(crate) fn open_child(&self, name: &[u16], want_frn: bool) -> Option<OpenDir> {
+        let h = DirHandle(open_child(self.h.0, name)?);
+        OpenDir::from_handle(h, want_frn)
+    }
+
+    fn from_handle(h: DirHandle, want_frn: bool) -> Option<OpenDir> {
+        let frn = if want_frn { handle_frn(h.0) } else { None };
+        let mut entries = Vec::new();
+        list_handle(h.0, &mut entries);
+        let kids = entries.into_iter().map(|e| (String::from_utf16_lossy(&e.name), e.is_dir)).collect();
+        Some(OpenDir { h, frn, kids })
+    }
 }
 
 /// What the workers share besides the queue.

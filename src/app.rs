@@ -15,7 +15,7 @@ use gpui_kit::*;
 use rs_core::log::Receipt;
 use rs_core::scan::{self, RealProbe};
 use rs_core::settings::{self, Settings};
-use rs_core::{Group, Roots, clean, discover, rules};
+use rs_core::{Group, Roots, clean, rules};
 
 use crate::glass::{self, Glass, Poll};
 use crate::i18n::{self, t};
@@ -408,8 +408,7 @@ impl Sweep {
                     let started = Instant::now();
                     let roots = Roots::from_env();
                     let table = rules::embedded(&roots)?;
-                    let items = discover::discover(&roots, &table);
-                    let report = scan::scan_with_cache(items, SCAN_BUDGET, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
+                    let report = rs_core::sweep::sweep(&roots, &table, SCAN_BUDGET, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
                     let receipt = std::fs::read_to_string(&log).ok().and_then(|t| rs_core::log::receipt(&t));
                     Ok::<(scan::Report, f32, Option<Receipt>), String>((report, started.elapsed().as_secs_f32(), receipt))
                 })

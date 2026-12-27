@@ -793,3 +793,120 @@ fn a_repeat_scan_serves_an_untouched_item_from_the_cache_and_walks_what_the_jour
     let after_loss = scan::scan_cached(items.clone(), BUDGET, Arc::new(NeverOpen), Some(&mut c));
     assert_eq!((after_loss.cached_items, after_loss.walked_items), (0, 2), "a journal that cannot answer means a whole walk");
 }
+
+#[test]
+fn a_repeat_sweep_reuses_the_discovered_items_and_walks_the_tree_when_the_journal_names_a_consulted_folder() {
+    let f = Fixture::new("usn-discovery");
+    brave_fixture(&f);
+    let roots = f.roots();
+    if rs_core::usn::query(&rs_core::usn::volume_of(&roots.local_app_data)).is_none() {
+        eprintln!("no readable change journal on this volume; cached discovery has nothing to ask");
+        return;
+    }
+    f.put("LocalAppData/OtherCache/x.bin", &[3u8; 500]);
+    f.put("LocalAppData/IDEs/One/caches/1.bin", &[4u8; 30]);
+    let table = rules::parse(
+        "[[rule]]\nid = \"other\"\ngroup = \"dev\"\ntitle = \"Other\"\npath = '%LOCALAPPDATA%\\OtherCache'\n\n\
+         [[rule]]\nid = \"ides\"\ngroup = \"dev\"\ntitle = \"IDE caches\"\npath = '%LOCALAPPDATA%\\IDEs\\*\\caches'\n",
+        &roots,
+    )
+    .unwrap();
+    let cache_path = rs_core::cache::path_for(&roots);
+    let sweep = |t: &[rules::Rule]| rs_core::sweep::sweep(&roots, t, BUDGET, Arc::new(NeverOpen), &cache_path);
+    let bytes_of = |r: &scan::Report, id: &str| r.found.iter().find(|x| x.item.id == id).map(|x| x.bytes);
+
+    // cold: discovery walks, every item is sized, and the record names the folders it consulted
+    let cold = sweep(&table);
+    assert!(!cold.discovery_cached, "a cold sweep walks the tree");
+    assert!(cold.found.iter().any(|x| x.item.id.starts_with("chromium:")), "the fixture's browser is found");
+    let saved = rs_core::cache::SizeCache::load(&cache_path);
+    let rec = saved.discovery.as_ref().expect("the discovery record is kept");
+    assert!(rec.frns.len() > 5, "the folders it listed and asked about are noted: {}", rec.frns.len());
+    assert!(rec.frns.iter().all(|f| *f != 0));
+    assert_eq!(rec.volumes, vec![rs_core::usn::volume_of(&roots.local_app_data)]);
+    assert!(!rec.found_json.is_empty());
+    let fresh_ids: Vec<String> = discover::discover(&roots, &table).into_iter().map(|i| i.id).collect();
+    let cold_ids: Vec<String> = cold.found.iter().map(|x| x.item.id.clone()).collect();
+    assert_eq!(cold_ids, fresh_ids, "the sweep lists what a plain discovery lists");
+
+    // The cold sweep wrote the cache folder under LocalAppData, which discovery watches, so the
+    // next sweep may walk once more; once the sweep's own writes have settled, both halves come
+    // straight from the cache.
+    let mut warm = sweep(&table);
+    for _ in 0..5 {
+        if warm.discovery_cached && warm.walked_items == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        warm = sweep(&table);
+    }
+    assert!(warm.discovery_cached, "the item list is reused without walking the tree");
+    assert_eq!(warm.found.len(), cold.found.len());
+    assert_eq!(warm.cached_items, warm.found.len(), "every cacheable item comes from the cache");
+    assert_eq!(warm.walked_items, 0);
+
+    // A file written inside a cache folder changes no item: the scan walks that one item while
+    // discovery stays on its cached list.
+    f.put(&format!("{BRAVE}/Default/Cache/Cache_Data/c"), &[5u8; 25]);
+    let mut touched = warm;
+    for _ in 0..30 {
+        touched = sweep(&table);
+        if touched.walked_items > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(touched.discovery_cached, "a cache file changing does not make discovery walk");
+    assert_eq!(touched.walked_items, 1, "only the item the journal names is walked");
+    let brave_bytes = |r: &scan::Report| r.found.iter().find(|x| x.item.id.starts_with("chromium:")).unwrap().bytes;
+    assert_eq!(brave_bytes(&touched), 100 + 25 + 200 + 40 + 7);
+
+    // a new Chromium user data folder is a change in a folder discovery listed: the tree is
+    // walked again and the new app shows up
+    f.put("LocalAppData/NewApp/User Data/Local State", b"state");
+    f.put("LocalAppData/NewApp/User Data/Default/Preferences", b"prefs");
+    f.put("LocalAppData/NewApp/User Data/Default/Cache/Cache_Data/z", &[7u8; 70]);
+    let mut added = touched;
+    for _ in 0..30 {
+        added = sweep(&table);
+        if !added.discovery_cached {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!added.discovery_cached, "a new browser folder makes discovery walk again");
+    assert!(added.found.iter().any(|x| x.item.id.starts_with("chromium:") && x.bytes == 70), "the new app is listed: {:?}", added.found.iter().map(|x| (&x.item.id, x.bytes)).collect::<Vec<_>>());
+
+    // a directory a wildcard rule matched is a change under the folder it appeared in
+    f.put("LocalAppData/IDEs/Two/caches/2.bin", &[8u8; 45]);
+    let mut wild = added;
+    for _ in 0..30 {
+        wild = sweep(&table);
+        if !wild.discovery_cached {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!wild.discovery_cached, "a new folder under a wildcard rule's parent is watched");
+    assert_eq!(bytes_of(&wild, "rule:ides"), Some(30 + 45), "the rule now covers both IDE folders");
+
+    // removing the folder drops its item the same way
+    fs::remove_dir_all(f.path("LocalAppData/NewApp")).unwrap();
+    let mut gone = wild;
+    for _ in 0..30 {
+        gone = sweep(&table);
+        if !gone.discovery_cached {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!gone.discovery_cached, "a removed browser folder makes discovery walk again");
+    assert!(!gone.found.iter().any(|x| x.bytes == 70), "the removed app is not listed any more");
+
+    // quiet again, then a different rule table cannot reuse items found for the old one
+    let quiet = sweep(&table);
+    assert!(quiet.discovery_cached);
+    let other = sweep(&[]);
+    assert!(!other.discovery_cached, "items found for one rule table are not reused for another");
+    assert!(other.found.iter().all(|x| !x.item.id.starts_with("rule:")), "the empty table leaves no rule items");
+}

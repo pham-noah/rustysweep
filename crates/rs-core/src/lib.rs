@@ -10,6 +10,7 @@ pub mod safety;
 pub mod scan;
 pub mod cache;
 pub mod settings;
+pub mod sweep;
 pub mod usn;
 
 use std::path::PathBuf;
@@ -45,7 +46,7 @@ impl Roots {
 }
 
 /// The groups the list shows, in the order it shows them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Group {
     Browsers,
     Apps,

@@ -56,15 +56,19 @@ Programs are found by the layout of their folders, not by a list of names, so a 
 build is still picked up. Sizes come from the directory listing itself (no second lookup per file),
 walked by eight threads a step below normal priority, so the window stays smooth while they run.
 
-A repeat scan does not list untouched caches again. The last scan leaves, in
-`%LOCALAPPDATA%\rustysweep\sizecache.bin`, each item's numbers, the file reference numbers of the
-folders it counted and where the volume's NTFS change journal stood. The next scan asks the journal
-what happened since, without administrator rights and without file names: an item none of the
-records point into answers from the cache with no folder opened, and an item the journal names is
-walked again, so a file rewritten in place is still noticed. A volume whose journal cannot answer
-(not NTFS, a journal never created or wrapped past the saved position) is walked as before. What is
-deleted and what the result reports always come from the cleaner itself. `RUSTYSWEEP_NO_CACHE=1`
-turns the cache off, and `--uninstall` removes it with the rest of the program's data.
+A repeat scan does not list untouched caches or the two `AppData` trees again. The last scan
+leaves, in `%LOCALAPPDATA%\rustysweep\sizecache.bin`, each item's numbers and the file reference
+numbers of the folders it counted, the folders the search walked and where the volume's NTFS change
+journal stood. The next scan asks the journal what happened since, without administrator rights and
+without file names: an item none of the records point into answers from the cache with no folder
+opened, and an item the journal names is walked again, so a file rewritten in place is still
+noticed. The search for browsers, Firefox profiles and WebView2 folders is skipped the same way
+while no folder it listed gained or lost a subfolder; what it found is then read again cheaply,
+one folder per browser. A folder that would not open is tried again each time, and if it opens the
+search runs. A volume whose journal cannot answer (not NTFS, a journal never created or wrapped
+past the saved position) is walked as before. What is deleted and what the result reports always
+come from the cleaner itself. `RUSTYSWEEP_NO_CACHE=1` turns the cache off, and `--uninstall`
+removes it with the rest of the program's data.
 
 ## Screenshots
 
