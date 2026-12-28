@@ -263,8 +263,11 @@ fn free_now() -> Option<(String, u64)> {
     None
 }
 
-/// `Brave`, `Brave and Helium`, `Brave, Helium and Firefox` / Turkish with `ve`.
+/// `Brave`, `Brave and Helium`, `Brave, Helium and Firefox` / Turkish with `ve` / Korean comma-separated.
 fn join_names(names: &[String]) -> String {
+    if i18n::lang() == i18n::Lang::Ko {
+        return names.join(", ");
+    }
     let and = i18n::and_word();
     match names {
         [] => String::new(),
@@ -939,13 +942,13 @@ impl Sweep {
                         .text_size(px(22.0 * z))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
-                        .child(t("Scanning…", "Taranıyor…", "Wird gescannt…", "Analizando…")),
+                        .child(t("Scanning…", "Taranıyor…", "Wird gescannt…", "Analizando…", "스캔 중…")),
                 )
                 .child(
                     div()
                         .text_size(px(12.5 * z))
                         .text_color(p.text_secondary)
-                        .child(t("Looking for caches that come back by themselves.", "Kendiliğinden geri gelen önbellekler aranıyor.", "Gesucht werden Caches, die von selbst wiederkommen.", "Buscando cachés que vuelven por sí solas.")),
+                        .child(t("Looking for caches that come back by themselves.", "Kendiliğinden geri gelen önbellekler aranıyor.", "Gesucht werden Caches, die von selbst wiederkommen.", "Buscando cachés que vuelven por sí solas.", "자동으로 다시 생성되는 캐시를 찾고 있어요.")),
                 )
                 .into_any_element();
         }
@@ -957,13 +960,13 @@ impl Sweep {
                         .text_size(px(20.0 * z))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
-                        .child(t("Could not scan", "Taranamadı", "Scan fehlgeschlagen", "No se pudo analizar")),
+                        .child(t("Could not scan", "Taranamadı", "Scan fehlgeschlagen", "No se pudo analizar", "스캔할 수 없어요")),
                 )
                 .child(div().text_size(px(12.5 * z)).text_color(p.text_secondary).child(err.clone()))
                 .child(
                     h_flex().gap(px(8.0)).child(button(
                         "rs-scan-error",
-                        t("Scan again", "Yeniden tara", "Erneut scannen", "Analizar de nuevo"),
+                        t("Scan again", "Yeniden tara", "Erneut scannen", "Analizar de nuevo", "다시 스캔"),
                         Btn::Quiet,
                         Some(ICON_REFRESH),
                         true,
@@ -995,14 +998,14 @@ impl Sweep {
                                 .text_size(px(20.0 * z))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
-                                .child(t("Nothing to clean right now", "Şu an temizlenecek bir şey yok", "Gerade nichts zu bereinigen", "No hay nada que limpiar ahora mismo")),
+                                .child(t("Nothing to clean right now", "Şu an temizlenecek bir şey yok", "Gerade nichts zu bereinigen", "No hay nada que limpiar ahora mismo", "지금은 정리할 항목이 없어요")),
                         ),
                 )
                 .child(
                     div()
                         .text_size(px(12.5 * z))
                         .text_color(p.text_secondary)
-                        .child(t("You're good. Caches refill as you browse.", "Her şey yolunda. Gezdikçe önbellekler yeniden dolar.", "Alles gut. Caches füllen sich beim Surfen wieder.", "Todo bien. Las cachés se vuelven a llenar mientras navegas.")),
+                        .child(t("You're good. Caches refill as you browse.", "Her şey yolunda. Gezdikçe önbellekler yeniden dolar.", "Alles gut. Caches füllen sich beim Surfen wieder.", "Todo bien. Las cachés se vuelven a llenar mientras navegas.", "깨끗한 상태예요. 웹을 둘러보면 캐시가 다시 쌓여요.")),
                 );
             if !visible.is_empty() {
                 card = card.child(
@@ -1014,6 +1017,7 @@ impl Sweep {
                             "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda.",
                             "Entwicklungswerkzeuge und der Papierkorb bleiben außen vor.",
                             "Las cachés de desarrollo y la Papelera de reciclaje quedan fuera.",
+                            "개발 캐시와 휴지통은 제외되어 있어요.",
                         )),
                 );
             }
@@ -1021,7 +1025,7 @@ impl Sweep {
                 .child(
                     h_flex().gap(px(8.0)).child(button(
                         "rs-scan-empty",
-                        t("Scan again", "Yeniden tara", "Erneut scannen", "Analizar de nuevo"),
+                        t("Scan again", "Yeniden tara", "Erneut scannen", "Analizar de nuevo", "다시 스캔"),
                         Btn::Quiet,
                         Some(ICON_REFRESH),
                         !self.cleaning,
@@ -1035,9 +1039,9 @@ impl Sweep {
 
         // ---- the result: one big number, one main button
         let free_label = if self.cleaning {
-            t("Cleaning…", "Temizleniyor…", "Wird gereinigt…", "Limpiando…")
+            t("Cleaning…", "Temizleniyor…", "Wird gereinigt…", "Limpiando…", "정리 중…")
         } else {
-            t("Free up space", "Yer aç", "Speicher freigeben", "Liberar espacio")
+            t("Free up space", "Yer aç", "Speicher freigeben", "Liberar espacio", "공간 확보")
         };
         let mut body = card
             .child(
@@ -1066,7 +1070,7 @@ impl Sweep {
                                             .pb(px(4.0 * z))
                                             .text_size(px(14.0 * z))
                                             .text_color(p.text_secondary)
-                                            .child(t("can be freed", "boşaltılabilir", "können freigegeben werden", "se pueden liberar")),
+                                            .child(t("can be freed", "boşaltılabilir", "können freigegeben werden", "se pueden liberar", "확보 가능")),
                                     ),
                             )
                             .child(
@@ -1081,7 +1085,7 @@ impl Sweep {
                             .gap(px(8.0 * z))
                             .child(button(
                                 "rs-scan",
-                                t("Scan again", "Yeniden tara", "Erneut scannen", "Analizar de nuevo"),
+                                t("Scan again", "Yeniden tara", "Erneut scannen", "Analizar de nuevo", "다시 스캔"),
                                 Btn::Quiet,
                                 Some(ICON_REFRESH),
                                 !self.cleaning,
@@ -1119,6 +1123,7 @@ impl Sweep {
                                 "Tarama erken durdu; bazı yerlere bakılmadı.",
                                 "Der Scan hat zu früh gestoppt, manche Orte wurden nicht geprüft.",
                                 "El análisis se detuvo antes de tiempo, así que no se revisaron algunos sitios.",
+                                "스캔이 일찍 멈춰서 일부 위치는 확인하지 못했어요.",
                             )),
                     ),
             );
@@ -1165,6 +1170,7 @@ impl Sweep {
                             "Yalnızca önbellek dosyaları. Yer imleri, parolalar, geçmiş ve dosyaların kalır.",
                             "Nur Cache-Dateien. Lesezeichen, Passwörter, Verlauf und deine Dateien bleiben.",
                             "Solo archivos de caché. Marcadores, contraseñas, historial y tus archivos se quedan.",
+                            "캐시 파일만 정리해요. 북마크, 비밀번호, 방문 기록과 내 파일은 그대로 남아요.",
                         )),
                 ),
         );
@@ -1182,6 +1188,7 @@ impl Sweep {
                         "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda.",
                         "Entwicklungswerkzeuge und der Papierkorb bleiben außen vor.",
                         "Las cachés de desarrollo y la Papelera de reciclaje quedan fuera.",
+                        "개발 캐시와 휴지통은 제외되어 있어요.",
                     )),
             );
         }
@@ -1225,8 +1232,8 @@ impl Sweep {
                     .w_full()
                     .justify_end()
                     .gap(px(8.0 * z))
-                    .child(button("rs-cancel", t("Cancel", "Vazgeç", "Abbrechen", "Cancelar"), Btn::Quiet, None, true, z, p, on_cancel))
-                    .child(button("rs-confirm", t("Clean now", "Temizle", "Jetzt bereinigen", "Limpiar ahora"), Btn::Primary, None, true, z, p, on_confirm)),
+                    .child(button("rs-cancel", t("Cancel", "Vazgeç", "Abbrechen", "Cancelar", "취소"), Btn::Quiet, None, true, z, p, on_cancel))
+                    .child(button("rs-confirm", t("Clean now", "Temizle", "Jetzt bereinigen", "Limpiar ahora", "지금 정리"), Btn::Primary, None, true, z, p, on_confirm)),
             )
             .into_any_element()
     }
@@ -1255,7 +1262,7 @@ impl Sweep {
                 div()
                     .text_size(px(12.5 * z))
                     .text_color(p.text_secondary)
-                    .child(t("Some files were in use and left alone.", "Kullanımda olan bazı dosyalara dokunulmadı.", "Einige Dateien waren in Benutzung und wurden nicht angefasst.", "Algunos archivos estaban en uso y no se tocaron.")),
+                    .child(t("Some files were in use and left alone.", "Kullanımda olan bazı dosyalara dokunulmadı.", "Einige Dateien waren in Benutzung und wurden nicht angefasst.", "Algunos archivos estaban en uso y no se tocaron.", "일부 파일은 사용 중이라 건드리지 않았어요.")),
             );
         }
         for r in &s.refused {
@@ -1263,7 +1270,7 @@ impl Sweep {
                 div()
                     .text_size(px(12.0 * z))
                     .text_color(p.text_secondary)
-                    .child(format!("{}: {r}", t("Not cleaned", "Temizlenmedi", "Nicht bereinigt", "No se limpió"))),
+                    .child(format!("{}: {r}", t("Not cleaned", "Temizlenmedi", "Nicht bereinigt", "No se limpió", "정리되지 않음"))),
             );
         }
         col = col.child(
@@ -1271,7 +1278,7 @@ impl Sweep {
                 .pt(px(2.0 * z))
                 .text_size(px(11.0 * z))
                 .text_color(p.text_tertiary)
-                .child(format!("{}: {}", t("Clean log", "Temizlik günlüğü", "Bereinigungsprotokoll", "Registro de limpieza"), s.log.display())),
+                .child(format!("{}: {}", t("Clean log", "Temizlik günlüğü", "Bereinigungsprotokoll", "Registro de limpieza", "정리 로그"), s.log.display())),
         );
         Some(
             h_flex()
@@ -1325,9 +1332,9 @@ impl Sweep {
             .bg(p.hover)
             .border_1()
             .border_color(p.border)
-            .child(tab("rs-page-disk", t("Disk", "Disk", "Datenträger", "Disco"), self.page == Page::Disk, Box::new(on_disk)))
-            .child(tab("rs-page-memory", t("Memory", "Bellek", "Arbeitsspeicher", "Memoria"), self.page == Page::Memory, Box::new(on_memory)))
-            .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio"), self.page == Page::Startup, Box::new(on_startup)));
+            .child(tab("rs-page-disk", t("Disk", "Disk", "Datenträger", "Disco", "디스크"), self.page == Page::Disk, Box::new(on_disk)))
+            .child(tab("rs-page-memory", t("Memory", "Bellek", "Arbeitsspeicher", "Memoria", "메모리"), self.page == Page::Memory, Box::new(on_memory)))
+            .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)));
         h_flex().w_full().items_center().child(seg).child(div().flex_1()).into_any_element()
     }
 
@@ -1349,7 +1356,7 @@ impl Sweep {
                     div()
                         .text_size(px(13.0 * z))
                         .text_color(p.text_secondary)
-                        .child(t("Reading memory…", "Bellek okunuyor…", "Arbeitsspeicher wird gelesen…", "Leyendo la memoria…")),
+                        .child(t("Reading memory…", "Bellek okunuyor…", "Arbeitsspeicher wird gelesen…", "Leyendo la memoria…", "메모리 정보 읽는 중…")),
                 )
                 .into_any_element();
         };
@@ -1401,9 +1408,9 @@ impl Sweep {
                 h_flex()
                     .w_full()
                     .gap(px(16.0 * z))
-                    .child(legend_item(p.accent, t("In use", "Kullanımda", "In Benutzung", "En uso"), human(m.in_use)))
-                    .child(legend_item(cached_color, t("Cached", "Önbellekte", "Zwischengespeichert", "En caché"), human(m.cached)))
-                    .child(legend_item(Hsla { a: 0.22, ..p.text }, t("Free", "Boş", "Frei", "Libre"), human(m.free))),
+                    .child(legend_item(p.accent, t("In use", "Kullanımda", "In Benutzung", "En uso", "사용 중"), human(m.in_use)))
+                    .child(legend_item(cached_color, t("Cached", "Önbellekte", "Zwischengespeichert", "En caché", "캐시됨"), human(m.cached)))
+                    .child(legend_item(Hsla { a: 0.22, ..p.text }, t("Free", "Boş", "Frei", "Libre", "여유"), human(m.free))),
             )
             .child(
                 h_flex()
@@ -1431,6 +1438,7 @@ impl Sweep {
                         "Önbellekteki bellek daha önce okunmuş dosyaları tutar. Bir şey yer isteyince Windows bunu serbest bırakır.",
                         "Zwischengespeicherter Speicher hält bereits gelesene Dateien. Windows gibt ihn frei, wenn etwas Platz braucht.",
                         "La memoria en caché guarda archivos ya leídos. Windows la libera cuando algo necesita el espacio.",
+                        "캐시된 메모리에는 이미 읽은 파일이 보관돼요. 공간이 필요하면 Windows가 자동으로 비워요.",
                     )),
             );
 
@@ -1504,6 +1512,7 @@ impl Sweep {
                         "Şu an en çok bellek kullananlar",
                         "Größte Programme gerade jetzt",
                         "Programas más grandes ahora mismo",
+                        "지금 메모리를 가장 많이 쓰는 프로그램",
                     )),
             )
             .child(
@@ -1528,6 +1537,7 @@ impl Sweep {
                 "Kendiliğinden başlayan bir şey yok",
                 "Nichts startet von selbst",
                 "Nada se inicia solo",
+                "자동으로 시작되는 프로그램이 없어요",
             )
             .to_string()
         } else {
@@ -1553,6 +1563,7 @@ impl Sweep {
                         "Kendi girdilerini buradan kapatabilirsin; listede kalırlar. Tüm kullanıcılar için olanlar yönetici ister.",
                         "Deine eigenen Einträge lassen sich hier aus- und wieder einschalten. Einträge für alle Benutzer brauchen einen Administrator.",
                         "Tus propias entradas se apagan aquí y siguen en la lista. Las de todos los usuarios necesitan un administrador.",
+                        "내 계정 항목은 여기서 끌 수 있고 목록에는 그대로 남아요. 모든 사용자 항목은 관리자 권한이 필요해요.",
                     )),
             );
         if let Some(err) = &self.startup_error {
@@ -1619,7 +1630,7 @@ impl Sweep {
                         .text_size(px(11.5 * z))
                         .text_color(p.text_tertiary)
                         .whitespace_nowrap()
-                        .child(t("Needs an administrator", "Yönetici gerekir", "Braucht Administratorrechte", "Necesita un administrador")),
+                        .child(t("Needs an administrator", "Yönetici gerekir", "Braucht Administratorrechte", "Necesita un administrador", "관리자 권한 필요")),
                 );
             } else if !e.enabled {
                 row = row.child(
@@ -1627,7 +1638,7 @@ impl Sweep {
                         .text_size(px(11.5 * z))
                         .text_color(p.text_tertiary)
                         .whitespace_nowrap()
-                        .child(t("Off", "Kapalı", "Aus", "Apagado")),
+                        .child(t("Off", "Kapalı", "Aus", "Apagado", "꺼짐")),
                 );
             }
             rows.push(row.into_any_element());
@@ -1697,8 +1708,8 @@ impl Sweep {
             .bg(p.hover)
             .border_1()
             .border_color(p.border)
-            .child(tab("rs-tab-simple", t("Recommended", "Önerilen", "Empfohlen", "Recomendado"), !self.advanced, Box::new(on_simple)))
-            .child(tab("rs-tab-adv", t("All items", "Tüm öğeler", "Alle Einträge", "Todos los elementos"), self.advanced, Box::new(on_adv)));
+            .child(tab("rs-tab-simple", t("Recommended", "Önerilen", "Empfohlen", "Recomendado", "권장"), !self.advanced, Box::new(on_simple)))
+            .child(tab("rs-tab-adv", t("All items", "Tüm öğeler", "Alle Einträge", "Todos los elementos", "모든 항목"), self.advanced, Box::new(on_adv)));
         let mut row = h_flex().w_full().items_center().gap(px(8.0 * z)).child(seg).child(div().flex_1());
         if self.advanced {
             let picked: u64 = self.selected_founds().iter().map(|f| f.bytes).sum();
@@ -1710,8 +1721,8 @@ impl Sweep {
                         .text_color(p.text_secondary)
                         .child(i18n::picked(&human(picked), &human(total))),
                 )
-                .child(button("rs-all", t("Check all", "Tümünü seç", "Alle auswählen", "Marcar todo"), Btn::Ghost, None, !self.cleaning, z, p, on_all))
-                .child(button("rs-none", t("Check none", "Seçimi kaldır", "Keine auswählen", "Desmarcar todo"), Btn::Ghost, None, !self.cleaning, z, p, on_none));
+                .child(button("rs-all", t("Check all", "Tümünü seç", "Alle auswählen", "Marcar todo", "모두 선택"), Btn::Ghost, None, !self.cleaning, z, p, on_all))
+                .child(button("rs-none", t("Check none", "Seçimi kaldır", "Keine auswählen", "Desmarcar todo", "선택 해제"), Btn::Ghost, None, !self.cleaning, z, p, on_none));
         }
         row.into_any_element()
     }
@@ -1844,14 +1855,14 @@ impl Sweep {
                         div()
                             .text_size(px(11.5 * z))
                             .text_color(p.text_tertiary)
-                            .child(t("Never cleaned, as you asked", "İstediğin gibi hiç temizlenmez", "Wird nie bereinigt, wie gewünscht", "Nunca se limpia, como pediste")),
+                            .child(t("Never cleaned, as you asked", "İstediğin gibi hiç temizlenmez", "Wird nie bereinigt, wie gewünscht", "Nunca se limpia, como pediste", "요청하신 대로 정리하지 않아요")),
                     );
                 } else if r.running {
                     name = name.child(
                         div()
                             .text_size(px(11.5 * z))
                             .text_color(p.text_tertiary)
-                            .child(t("Open right now, skipped", "Şu an açık, atlanır", "Gerade geöffnet, übersprungen", "Abierto ahora mismo, se omite")),
+                            .child(t("Open right now, skipped", "Şu an açık, atlanır", "Gerade geöffnet, übersprungen", "Abierto ahora mismo, se omite", "현재 실행 중이라 건너뜀")),
                     );
                 }
                 row = row
@@ -1870,9 +1881,9 @@ impl Sweep {
                 let toggle_ids = r.ids.clone();
                 let view3 = view.clone();
                 let toggle_label = if excl {
-                    t("Clean it again", "Yeniden temizle", "Wieder bereinigen", "Limpiar de nuevo")
+                    t("Clean it again", "Yeniden temizle", "Wieder bereinigen", "Limpiar de nuevo", "다시 포함")
                 } else {
-                    t("Never clean this", "Bunu hiç temizleme", "Nie bereinigen", "No limpiar esto nunca")
+                    t("Never clean this", "Bunu hiç temizleme", "Nie bereinigen", "No limpiar esto nunca", "정리에서 제외")
                 };
                 row = row.child(
                     div()
