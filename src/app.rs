@@ -948,7 +948,7 @@ impl Sweep {
                     div()
                         .text_size(px(12.5 * z))
                         .text_color(p.text_secondary)
-                        .child(t("Looking for caches that come back by themselves.", "Kendiliğinden geri gelen önbellekler aranıyor.", "Gesucht werden Caches, die von selbst wiederkommen.", "Buscando cachés que vuelven por sí solas.", "자동으로 다시 생성되는 캐시를 찾고 있습니다.")),
+                        .child(t("Looking for caches that come back by themselves.", "Kendiliğinden geri gelen önbellekler aranıyor.", "Gesucht werden Caches, die von selbst wiederkommen.", "Buscando cachés que vuelven por sí solas.", "자동으로 다시 생성되는 캐시를 찾고 있어요.")),
                 )
                 .into_any_element();
         }
@@ -960,7 +960,7 @@ impl Sweep {
                         .text_size(px(20.0 * z))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
-                        .child(t("Could not scan", "Taranamadı", "Scan fehlgeschlagen", "No se pudo analizar", "스캔할 수 없습니다")),
+                        .child(t("Could not scan", "Taranamadı", "Scan fehlgeschlagen", "No se pudo analizar", "스캔할 수 없어요")),
                 )
                 .child(div().text_size(px(12.5 * z)).text_color(p.text_secondary).child(err.clone()))
                 .child(
@@ -998,14 +998,14 @@ impl Sweep {
                                 .text_size(px(20.0 * z))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
-                                .child(t("Nothing to clean right now", "Şu an temizlenecek bir şey yok", "Gerade nichts zu bereinigen", "No hay nada que limpiar ahora mismo", "지금 정리할 항목이 없습니다")),
+                                .child(t("Nothing to clean right now", "Şu an temizlenecek bir şey yok", "Gerade nichts zu bereinigen", "No hay nada que limpiar ahora mismo", "지금은 정리할 항목이 없어요")),
                         ),
                 )
                 .child(
                     div()
                         .text_size(px(12.5 * z))
                         .text_color(p.text_secondary)
-                        .child(t("You're good. Caches refill as you browse.", "Her şey yolunda. Gezdikçe önbellekler yeniden dolar.", "Alles gut. Caches füllen sich beim Surfen wieder.", "Todo bien. Las cachés se vuelven a llenar mientras navegas.", "깨끗한 상태입니다. 웹을 탐색하면 캐시가 다시 쌓입니다.")),
+                        .child(t("You're good. Caches refill as you browse.", "Her şey yolunda. Gezdikçe önbellekler yeniden dolar.", "Alles gut. Caches füllen sich beim Surfen wieder.", "Todo bien. Las cachés se vuelven a llenar mientras navegas.", "깨끗한 상태예요. 웹을 둘러보면 캐시가 다시 쌓여요.")),
                 );
             if !visible.is_empty() {
                 card = card.child(
@@ -1017,7 +1017,7 @@ impl Sweep {
                             "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda.",
                             "Entwicklungswerkzeuge und der Papierkorb bleiben außen vor.",
                             "Las cachés de desarrollo y la Papelera de reciclaje quedan fuera.",
-                            "개발 캐시와 휴지통은 제외되어 있습니다.",
+                            "개발 캐시와 휴지통은 제외되어 있어요.",
                         )),
                 );
             }
@@ -1123,7 +1123,7 @@ impl Sweep {
                                 "Tarama erken durdu; bazı yerlere bakılmadı.",
                                 "Der Scan hat zu früh gestoppt, manche Orte wurden nicht geprüft.",
                                 "El análisis se detuvo antes de tiempo, así que no se revisaron algunos sitios.",
-                                "스캔이 조기에 중단되어 일부 위치는 확인되지 않았습니다.",
+                                "스캔이 일찍 멈춰서 일부 위치는 확인하지 못했어요.",
                             )),
                     ),
             );
@@ -1170,7 +1170,7 @@ impl Sweep {
                             "Yalnızca önbellek dosyaları. Yer imleri, parolalar, geçmiş ve dosyaların kalır.",
                             "Nur Cache-Dateien. Lesezeichen, Passwörter, Verlauf und deine Dateien bleiben.",
                             "Solo archivos de caché. Marcadores, contraseñas, historial y tus archivos se quedan.",
-                            "캐시 파일만 정리합니다. 북마크, 비밀번호, 방문 기록 및 개인 파일은 그대로 유지됩니다.",
+                            "캐시 파일만 정리해요. 북마크, 비밀번호, 방문 기록과 내 파일은 그대로 남아요.",
                         )),
                 ),
         );
@@ -1188,7 +1188,7 @@ impl Sweep {
                         "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda.",
                         "Entwicklungswerkzeuge und der Papierkorb bleiben außen vor.",
                         "Las cachés de desarrollo y la Papelera de reciclaje quedan fuera.",
-                        "개발 캐시와 휴지통은 제외되어 있습니다.",
+                        "개발 캐시와 휴지통은 제외되어 있어요.",
                     )),
             );
         }
@@ -1262,7 +1262,7 @@ impl Sweep {
                 div()
                     .text_size(px(12.5 * z))
                     .text_color(p.text_secondary)
-                    .child(t("Some files were in use and left alone.", "Kullanımda olan bazı dosyalara dokunulmadı.", "Einige Dateien waren in Benutzung und wurden nicht angefasst.", "Algunos archivos estaban en uso y no se tocaron.", "일부 파일은 사용 중이어서 건드리지 않았습니다.")),
+                    .child(t("Some files were in use and left alone.", "Kullanımda olan bazı dosyalara dokunulmadı.", "Einige Dateien waren in Benutzung und wurden nicht angefasst.", "Algunos archivos estaban en uso y no se tocaron.", "일부 파일은 사용 중이라 건드리지 않았어요.")),
             );
         }
         for r in &s.refused {
@@ -1862,7 +1862,7 @@ impl Sweep {
                         div()
                             .text_size(px(11.5 * z))
                             .text_color(p.text_tertiary)
-                            .child(t("Open right now, skipped", "Şu an açık, atlanır", "Gerade geöffnet, übersprungen", "Abierto ahora mismo, se omite", "현재 열려 있어 건너뜀")),
+                            .child(t("Open right now, skipped", "Şu an açık, atlanır", "Gerade geöffnet, übersprungen", "Abierto ahora mismo, se omite", "현재 실행 중이라 건너뜀")),
                     );
                 }
                 row = row

@@ -54,7 +54,7 @@ pub fn t(en: &'static str, tr_text: &'static str, de: &'static str, es: &'static
 pub fn group_title(en: &'static str) -> &'static str {
     match en {
         "Browsers" => t("Browsers", "Tarayıcılar", "Browser", "Navegadores", "브라우저"),
-        "Applications" => t("Applications", "Uygulamalar", "Anwendungen", "Aplicaciones", "애플리케이션"),
+        "Applications" => t("Applications", "Uygulamalar", "Anwendungen", "Aplicaciones", "앱"),
         "Graphics" => t("Graphics", "Grafik", "Grafik", "Gráficos", "그래픽"),
         "Windows" => t("Windows", "Windows", "Windows", "Windows", "Windows"),
         "Development tools" => t("Development tools", "Geliştirme araçları", "Entwicklungswerkzeuge", "Herramientas de desarrollo", "개발 도구"),
@@ -111,7 +111,7 @@ pub fn scanned_in(secs: f32) -> String {
         Lang::Tr => format!("{s}'de tarandı"),
         Lang::De => format!("in {s} gescannt"),
         Lang::Es => format!("analizado en {s}"),
-        Lang::Ko => format!("스캔 시간 {}", s.replace(" s", "초")),
+        Lang::Ko => format!("스캔 시간 {}초", s.strip_suffix(" s").unwrap_or(&s)),
         Lang::En => format!("scanned in {s}"),
     }
 }
@@ -178,7 +178,7 @@ pub fn open_hint(who: &str, one: bool, extra: &str) -> String {
         (Lang::De, false) => format!("{who} sind geöffnet. Schließe sie für {extra} mehr."),
         (Lang::Es, true) => format!("{who} está abierto. Ciérralo para {extra} más."),
         (Lang::Es, false) => format!("{who} están abiertos. Ciérralos para {extra} más."),
-        (Lang::Ko, _) => format!("{who} 실행 중입니다. 닫으면 {extra} 더 확보할 수 있습니다."),
+        (Lang::Ko, _) => format!("{who} 실행 중이에요. 닫으면 {extra} 더 확보할 수 있어요."),
     }
 }
 
@@ -189,7 +189,7 @@ pub fn confirm_ask(freed: &str, folders: usize) -> String {
         Lang::Tr => format!("{folders} önbellek klasöründen {freed} boşaltılsın mı? Klasörler kalır. Kullanımda olan dosyalara dokunulmaz."),
         Lang::De => format!("{freed} aus {folders} Cache-Ordnern freigeben? Die Ordner bleiben. Benutzte Dateien werden nicht angefasst."),
         Lang::Es => format!("¿Liberar {freed} de {folders} carpetas de caché? Las carpetas se quedan. Los archivos en uso no se tocan."),
-        Lang::Ko => format!("캐시 폴더 {folders}개에서 {freed}의 공간을 확보할까요? 폴더는 유지되며 사용 중인 파일은 건드리지 않습니다."),
+        Lang::Ko => format!("캐시 폴더 {folders}개에서 {freed} 공간을 확보할까요? 폴더는 그대로 남고, 사용 중인 파일은 건드리지 않아요."),
     }
 }
 
@@ -211,7 +211,7 @@ pub fn drive_free(drive: &str, free: &str) -> String {
         Lang::Tr => format!("{drive} sürücüsünde artık {free} boş."),
         Lang::De => format!("{drive} hat jetzt {free} frei."),
         Lang::Es => format!("{drive} ahora tiene {free} libres."),
-        Lang::Ko => format!("{drive} 드라이브의 남은 공간: {free}"),
+        Lang::Ko => format!("{drive} 드라이브에 이제 {free} 여유 공간이 있어요."),
     }
 }
 
@@ -318,7 +318,7 @@ mod tests {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn the_language_tag_picks_one_of_the_four_and_anything_else_is_english() {
+    fn the_language_tag_picks_one_of_the_five_and_anything_else_is_english() {
         let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         for (tag, want) in [
             (Some("tr"), Lang::Tr),
@@ -371,6 +371,10 @@ mod tests {
         assert_eq!(texts("de")[5], "in 1.234 Dateien");
         assert_eq!(texts("es")[5], "en 1,234 archivos");
         assert_eq!(texts("ko")[5], "파일 1,234개");
+        set_language(Some("ko"));
+        assert_eq!(group_title("Applications"), "앱");
+        assert_eq!(item_title("Recycle Bin (C:)"), "휴지통 (C:)");
+        assert_eq!(scanned_in(3.6), "스캔 시간 3.6초");
         set_language(None);
     }
 
