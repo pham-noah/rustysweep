@@ -97,27 +97,32 @@ impl Sweep {
             "El tamaño de cada carpeta de una unidad, las más grandes primero. Aquí no se borra nada.",
             "드라이브에 있는 모든 폴더의 크기를 큰 순서로 보여줘요. 여기서는 아무것도 삭제하지 않아요.",
         );
+        // one card for the whole page: header, drive tiles, then whatever the drive is doing
         let mut top = v_flex()
+            .flex_1()
+            .min_h(px(0.0))
             .w_full()
             .rounded(px(12.0))
             .bg(p.card_bg)
             .border_1()
             .border_color(p.border)
-            .px(px(18.0 * z))
-            .py(px(14.0 * z))
-            .gap(px(10.0 * z))
-            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
+            .overflow_hidden()
+            .relative()
+            .when(p.glass, |d| d.shadow_lg().child(Self::glass_edge(p)));
         let mut head = h_flex()
             .w_full()
             .items_center()
             .gap(px(10.0 * z))
+            .px(px(16.0 * z))
+            .pt(px(12.0 * z))
+            .pb(px(10.0 * z))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w(px(0.0))
                     .gap(px(2.0 * z))
-                    .child(div().text_size(px(20.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
-                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(subtitle)),
+                    .child(div().text_size(px(18.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
+                    .child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(subtitle)),
             );
         if let Some(v) = &self.usage {
             if v.scanning {
@@ -151,12 +156,14 @@ impl Sweep {
         if self.drives.is_empty() {
             top = top.child(
                 div()
+                    .px(px(16.0 * z))
+                    .pb(px(10.0 * z))
                     .text_size(px(12.5 * z))
                     .text_color(p.text_secondary)
                     .child(t("No fixed drives were found.", "Sabit sürücü bulunamadı.", "Keine festen Laufwerke gefunden.", "No se encontraron unidades fijas.", "고정 드라이브를 찾지 못했어요.")),
             );
         } else {
-            let mut chips = h_flex().w_full().gap(px(8.0 * z));
+            let mut chips = h_flex().w_full().gap(px(8.0 * z)).px(px(16.0 * z)).pb(px(10.0 * z));
             for d in &self.drives {
                 let selected = self.usage.as_ref().map(|v| v.drive.root == d.root).unwrap_or(false);
                 let drive = d.clone();
@@ -166,9 +173,9 @@ impl Sweep {
                         .id(ElementId::Name(format!("rs-drive-{}", d.name).into()))
                         .flex_1()
                         .min_w(px(0.0))
-                        .gap(px(2.0 * z))
-                        .px(px(12.0 * z))
-                        .py(px(8.0 * z))
+                        .gap(px(1.0 * z))
+                        .px(px(10.0 * z))
+                        .py(px(6.0 * z))
                         .rounded(px(8.0))
                         .bg(if selected { Hsla { a: 0.14, ..p.accent } } else { p.tile_bg })
                         .border_1()
@@ -176,33 +183,24 @@ impl Sweep {
                         .cursor_pointer()
                         .hover(|s| s.border_color(p.text_secondary))
                         .on_click(on)
-                        .child(div().text_size(px(14.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(d.name.clone()))
-                        .child(div().text_size(px(11.0 * z)).text_color(p.text_secondary).whitespace_nowrap().child(i18n::drive_space(&human(d.free), &human(d.total)))),
+                        .child(div().text_size(px(13.5 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(d.name.clone()))
+                        .child(div().text_size(px(10.5 * z)).text_color(p.text_secondary).whitespace_nowrap().child(i18n::drive_space(&human(d.free), &human(d.total)))),
                 );
             }
             top = top.child(chips);
         }
-        let card = |child: AnyElement| {
+        top = top.child(div().w_full().h(px(1.0)).bg(p.border));
+        let quiet = |msg: String| {
             v_flex()
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
-                .rounded(px(12.0))
-                .bg(p.card_bg)
-                .border_1()
-                .border_color(p.border)
-                .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
-                .child(child)
+                .items_center()
+                .justify_center()
+                .px(px(16.0 * z))
+                .py(px(24.0 * z))
+                .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg))
                 .into_any_element()
-        };
-        let quiet = |msg: &str| {
-            card(
-                v_flex()
-                    .px(px(18.0 * z))
-                    .py(px(14.0 * z))
-                    .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg.to_string()))
-                    .into_any_element(),
-            )
         };
         let stopped_early = t(
             "The scan stopped early, so some folders weren't checked.",
@@ -212,13 +210,16 @@ impl Sweep {
             "스캔이 일찍 멈춰서 일부 폴더는 확인하지 못했어요.",
         );
         let body: AnyElement = match &self.usage {
-            None => quiet(t(
-                "Pick a drive above to see where its space went.",
-                "Alanın nereye gittiğini görmek için yukarıdan bir sürücü seç.",
-                "Wähle oben ein Laufwerk, um zu sehen, wohin der Platz gegangen ist.",
-                "Elige una unidad arriba para ver adónde fue su espacio.",
-                "위에서 드라이브를 고르면 공간이 어디로 갔는지 볼 수 있어요.",
-            )),
+            None => quiet(
+                t(
+                    "Pick a drive above to see where its space went.",
+                    "Alanın nereye gittiğini görmek için yukarıdan bir sürücü seç.",
+                    "Wähle oben ein Laufwerk, um zu sehen, wohin der Platz gegangen ist.",
+                    "Elige una unidad arriba para ver adónde fue su espacio.",
+                    "위에서 드라이브를 고르면 공간이 어디로 갔는지 볼 수 있어요.",
+                )
+                .to_string(),
+            ),
             Some(v) => match &v.report {
                 None => {
                     let (folders, files, _) = v.progress.snapshot();
@@ -226,10 +227,10 @@ impl Sweep {
                         .flex_1()
                         .min_h(px(0.0))
                         .w_full()
-                        .px(px(18.0 * z))
-                        .pt(px(14.0 * z))
-                        .gap(px(8.0 * z))
-                        .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(i18n::usage_reading(folders, files)));
+                        .px(px(16.0 * z))
+                        .pt(px(10.0 * z))
+                        .gap(px(6.0 * z))
+                        .child(div().text_size(px(12.5 * z)).text_color(p.text_secondary).child(i18n::usage_reading(folders, files)));
                     let preview = v.progress.preview();
                     if preview.is_empty() {
                         col = col.child(div().flex_1());
@@ -248,10 +249,10 @@ impl Sweep {
                                 h_flex()
                                     .w_full()
                                     .items_center()
-                                    .gap(px(10.0 * z))
-                                    .px(px(10.0 * z))
-                                    .py(px(5.0 * z))
-                                    .rounded(px(8.0))
+                                    .gap(px(8.0 * z))
+                                    .px(px(8.0 * z))
+                                    .py(px(4.0 * z))
+                                    .rounded(px(6.0))
                                     .bg(p.tile_bg)
                                     .child(
                                         v_flex()
@@ -279,10 +280,10 @@ impl Sweep {
                                 .flex_1()
                                 .min_h(px(0.0))
                                 .overflow_y_scroll()
-                                .child(v_flex().w_full().gap(px(6.0)).pb(px(16.0 * z)).children(rows)),
+                                .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(16.0 * z)).children(rows)),
                         );
                     }
-                    card(col.into_any_element())
+                    col.into_any_element()
                 }
                 Some(u) => {
                 let cur = v.current.min(u.nodes.len().saturating_sub(1));
@@ -330,7 +331,7 @@ impl Sweep {
                             .w_full()
                             .items_end()
                             .gap(px(8.0 * z))
-                            .child(div().text_size(px(30.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(human(node.bytes)))
+                            .child(div().text_size(px(26.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(human(node.bytes)))
                             .child(
                                 div()
                                     .pb(px(4.0 * z))
@@ -361,11 +362,11 @@ impl Sweep {
                             .id(ElementId::Name(format!("rs-usage-row-{c}").into()))
                             .w_full()
                             .items_center()
-                            .gap(px(10.0 * z))
-                            .px(px(10.0 * z))
-                            .py(px(6.0 * z))
-                            .min_h(px(42.0 * z))
-                            .rounded(px(8.0))
+                            .gap(px(8.0 * z))
+                            .px(px(8.0 * z))
+                            .py(px(5.0 * z))
+                            .min_h(px(38.0 * z))
+                            .rounded(px(6.0))
                             .bg(p.tile_bg)
                             .cursor_pointer()
                             .hover(|s| s.bg(p.hover))
@@ -379,7 +380,7 @@ impl Sweep {
                                     .child(
                                         h_flex()
                                             .w_full()
-                                            .h(px(4.0 * z))
+                                            .h(px(3.0 * z))
                                             .rounded(px(2.0))
                                             .bg(Hsla { a: 0.08, ..p.text })
                                             .overflow_hidden()
@@ -401,9 +402,9 @@ impl Sweep {
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .gap(px(8.0 * z))
-                    .px(px(14.0 * z))
-                    .pt(px(12.0 * z))
+                    .gap(px(6.0 * z))
+                    .px(px(16.0 * z))
+                    .pt(px(10.0 * z))
                     .child(header);
                 if all.len() > shown {
                     col = col.child(
@@ -428,14 +429,14 @@ impl Sweep {
                             .flex_1()
                             .min_h(px(0.0))
                             .overflow_y_scroll()
-                            .child(v_flex().w_full().gap(px(6.0)).pb(px(20.0 * z)).children(rows)),
+                            .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(16.0 * z)).children(rows)),
                     );
                 }
-                card(col.into_any_element())
+                col.into_any_element()
                 }
             },
         };
-        v_flex().flex_1().min_h(px(0.0)).gap(px(10.0)).child(top).child(body).into_any_element()
+        top.child(body).into_any_element()
     }
 }
 

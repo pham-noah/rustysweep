@@ -3,15 +3,15 @@
 
 use crate::app::*;
 
-/// Accent colours offered: (label, hex). `None` follows the look file rustyfiles hands over.
-const ACCENTS: [(&str, Option<&str>, &str); 7] = [
-    ("Default", None, ""),
-    ("Teal", Some("#2DD4BF"), "Teal"),
-    ("Blue", Some("#5CA9E3"), "Blue"),
-    ("Purple", Some("#A78BFA"), "Purple"),
-    ("Amber", Some("#F59E0B"), "Amber"),
-    ("Rose", Some("#FB7185"), "Rose"),
-    ("Green", Some("#22C55E"), "Green"),
+/// Accent colours offered: (name, hex). `None` follows the look file rustyfiles hands over.
+const ACCENTS: [(&str, Option<&str>); 7] = [
+    ("Default", None),
+    ("Teal", Some("#2DD4BF")),
+    ("Blue", Some("#5CA9E3")),
+    ("Purple", Some("#A78BFA")),
+    ("Amber", Some("#F59E0B")),
+    ("Rose", Some("#FB7185")),
+    ("Green", Some("#22C55E")),
 ];
 
 impl Sweep {
@@ -23,10 +23,9 @@ impl Sweep {
         cx.notify();
     }
 
-    /// A card frame matching the other pages.
-    fn card(&self, z: f32) -> gpui_kit::Div {
+    pub(in crate::app) fn settings_page(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
-        v_flex()
+        let mut card = v_flex()
             .w_full()
             .rounded(px(12.0))
             .bg(p.card_bg)
@@ -34,41 +33,41 @@ impl Sweep {
             .border_color(p.border)
             .px(px(18.0 * z))
             .py(px(14.0 * z))
-            .gap(px(10.0 * z))
-            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
-    }
-
-    pub(in crate::app) fn settings_page(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.p;
-        let title = t("Settings", "Ayarlar", "Einstellungen", "Ajustes", "설정");
-        let subtitle = t(
-            "Changes save as you make them. Everything stays on this PC.",
-            "Değişiklikler yaptığın anda kaydedilir. Her şey bu bilgisayarda kalır.",
-            "Änderungen werden sofort gespeichert. Alles bleibt auf diesem PC.",
-            "Los cambios se guardan al momento. Todo se queda en este PC.",
-            "변경 사항은 바로 저장돼요. 모든 설정은 이 PC에만 남아요.",
-        );
-        let mut col = v_flex()
-            .w_full()
-            .gap(px(10.0))
+            .gap(px(12.0 * z))
+            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
+        card = card
             .child(
-                self.card(z).child(div().text_size(px(20.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title)).child(
-                    div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(subtitle),
-                ),
-            );
+                v_flex()
+                    .gap(px(2.0 * z))
+                    .child(
+                        div()
+                            .text_size(px(20.0 * z))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child(t("Settings", "Ayarlar", "Einstellungen", "Ajustes", "설정")),
+                    )
+                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(t(
+                        "Changes save as you make them. Everything stays on this PC.",
+                        "Değişiklikler yaptığın anda kaydedilir. Her şey bu bilgisayarda kalır.",
+                        "Änderungen werden sofort gespeichert. Alles bleibt auf diesem PC.",
+                        "Los cambios se guardan al momento. Todo se queda en este PC.",
+                        "변경 사항은 바로 저장돼요. 모든 설정은 이 PC에만 남아요.",
+                    ))),
+            )
+            .child(div().w_full().h(px(1.0)).bg(p.border));
 
         // accent colour swatches
         let current = self.settings.accent.clone();
         let mut swatches = h_flex().w_full().gap(px(14.0 * z)).flex_wrap();
-        for (en, hex, accent_en) in ACCENTS {
-            let label = match (en, accent_en) {
-                ("Default", _) => t("Default", "Varsayılan", "Standard", "Predeterminado", "기본값"),
-                ("Teal", _) => t("Teal", "Turkuaz", "Türkis", "Turquesa", "청록"),
-                ("Blue", _) => t("Blue", "Mavi", "Blau", "Azul", "파랑"),
-                ("Purple", _) => t("Purple", "Mor", "Violett", "Morado", "보라"),
-                ("Amber", _) => t("Amber", "Kehribar", "Bernstein", "Ámbar", "호박"),
-                ("Rose", _) => t("Rose", "Gül", "Rosé", "Rosa", "장미"),
-                ("Green", _) => t("Green", "Yeşil", "Grün", "Verde", "초록"),
+        for (en, hex) in ACCENTS {
+            let label = match en {
+                "Default" => t("Default", "Varsayılan", "Standard", "Predeterminado", "기본값"),
+                "Teal" => t("Teal", "Turkuaz", "Türkis", "Turquesa", "청록"),
+                "Blue" => t("Blue", "Mavi", "Blau", "Azul", "파랑"),
+                "Purple" => t("Purple", "Mor", "Violett", "Morado", "보라"),
+                "Amber" => t("Amber", "Kehribar", "Bernstein", "Ámbar", "호박"),
+                "Rose" => t("Rose", "Gül", "Rosé", "Rosa", "장미"),
+                "Green" => t("Green", "Yeşil", "Grün", "Verde", "초록"),
                 _ => en,
             };
             let selected = current.as_deref() == hex;
@@ -107,12 +106,27 @@ impl Sweep {
                     ),
             );
         }
-        col = col.child(
-            self.card(z)
-                .child(div().text_size(px(14.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t("Accent colour", "Vurgu rengi", "Akzentfarbe", "Color de acento", "강조 색")))
-                .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(t("Used for buttons, bars and highlights.", "Düğmelerde, çubuklarda ve vurgularda kullanılır.", "Wird für Knöpfe, Balken und Markierungen verwendet.", "Se usa en botones, barras y resaltados.", "버튼, 막대, 강조 표시에 사용돼요.")))
-                .child(swatches),
-        );
+        card = card
+            .child(
+                v_flex()
+                    .gap(px(8.0 * z))
+                    .child(
+                        div()
+                            .text_size(px(14.0 * z))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child(t("Accent colour", "Vurgu rengi", "Akzentfarbe", "Color de acento", "강조 색")),
+                    )
+                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(t(
+                        "Used for buttons, bars and highlights.",
+                        "Düğmelerde, çubuklarda ve vurgularda kullanılır.",
+                        "Wird für Knöpfe, Balken und Markierungen verwendet.",
+                        "Se usa en botones, barras y resaltados.",
+                        "버튼, 막대, 강조 표시에 사용돼요.",
+                    )))
+                    .child(swatches),
+            )
+            .child(div().w_full().h(px(1.0)).bg(p.border));
 
         // administrator fast scan
         let admin = self.settings.admin_scan;
@@ -140,11 +154,21 @@ impl Sweep {
             t("Off", "Kapalı", "Aus", "Desactivado", "꺼짐")
         };
         let para = |msg: &'static str| div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(msg);
-        col = col.child(
-            self.card(z)
+        card = card.child(
+            v_flex()
+                .gap(px(6.0 * z))
                 .child(
-                    h_flex().w_full().items_center().gap(px(10.0 * z))
-                        .child(div().flex_1().text_size(px(14.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t("Faster Usage scans (administrator)", "Daha hızlı Kullanım taraması (yönetici)", "Schnellere Speicherbelegungs-Scans (Administrator)", "Análisis de Uso más rápidos (administrador)", "더 빠른 사용량 스캔(관리자)")))
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(10.0 * z))
+                        .child(div().flex_1().text_size(px(14.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t(
+                            "Faster Usage scans (administrator)",
+                            "Daha hızlı Kullanım taraması (yönetici)",
+                            "Schnellere Speicherbelegungs-Scans (Administrator)",
+                            "Análisis de Uso más rápidos (administrador)",
+                            "더 빠른 사용량 스캔(관리자)",
+                        )))
                         .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(state))
                         .child(switch),
                 )
@@ -178,6 +202,11 @@ impl Sweep {
                 ))),
         );
 
-        v_flex().flex_1().min_h(px(0.0)).w_full().child(div().id("rs-settings").flex_1().min_h(px(0.0)).overflow_y_scroll().child(col)).into_any_element()
+        v_flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .child(div().id("rs-settings").flex_1().min_h(px(0.0)).overflow_y_scroll().child(card))
+            .into_any_element()
     }
 }

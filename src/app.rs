@@ -43,6 +43,7 @@ const ICON_ALERT: &str = "icons/circle-alert.svg";
 const ICON_PAUSE: &str = "icons/circle-pause.svg";
 const ICON_SPARKLES: &str = "icons/sparkles.svg";
 const ICON_LOCK: &str = "icons/lock.svg";
+const ICON_SETTINGS: &str = "icons/settings.svg";
 
 /// What one clean did, for the summary card.
 struct Summary {
@@ -1175,9 +1176,9 @@ impl Sweep {
             .bg(p.card_bg)
             .border_1()
             .border_color(p.border)
-            .px(px(18.0 * z))
-            .py(px(14.0 * z))
-            .gap(px(10.0 * z))
+            .px(px(16.0 * z))
+            .py(px(12.0 * z))
+            .gap(px(8.0 * z))
             .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
 
         let on_scan = cx.listener(|this, _: &ClickEvent, _w, cx| this.begin_scan(cx));
@@ -1192,7 +1193,7 @@ impl Sweep {
             return card
                 .child(
                     div()
-                        .text_size(px(22.0 * z))
+                        .text_size(px(18.0 * z))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
                         .child(t("Scanning…", "Taranıyor…", "Wird gescannt…", "Analizando…", "스캔 중…")),
@@ -1210,7 +1211,7 @@ impl Sweep {
             return card
                 .child(
                     div()
-                        .text_size(px(20.0 * z))
+                        .text_size(px(18.0 * z))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
                         .child(t("Could not scan", "Taranamadı", "Scan fehlgeschlagen", "No se pudo analizar", "스캔할 수 없어요")),
@@ -1252,10 +1253,10 @@ impl Sweep {
                     h_flex()
                         .items_center()
                         .gap(px(10.0 * z))
-                        .child(icon(ICON_SPARKLES, 22.0 * z, p.accent))
+                        .child(icon(ICON_SPARKLES, 18.0 * z, p.accent))
                         .child(
                             div()
-                                .text_size(px(20.0 * z))
+                                .text_size(px(18.0 * z))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
                                 .child(t("Nothing to clean right now", "Şu an temizlenecek bir şey yok", "Gerade nichts zu bereinigen", "No hay nada que limpiar ahora mismo", "지금은 정리할 항목이 없어요")),
@@ -1321,7 +1322,7 @@ impl Sweep {
                                     .gap(px(8.0 * z))
                                     .child(
                                         div()
-                                            .text_size(px(34.0 * z))
+                                            .text_size(px(30.0 * z))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.text)
                                             .child(human(headline_bytes)),
@@ -1329,7 +1330,7 @@ impl Sweep {
                                     .child(
                                         div()
                                             .pb(px(4.0 * z))
-                                            .text_size(px(14.0 * z))
+                                            .text_size(px(13.0 * z))
                                             .text_color(p.text_secondary)
                                             .child(headline_tail),
                                     ),
@@ -1449,54 +1450,42 @@ impl Sweep {
             );
         }
 
-        // the promise, in one quiet line
+        // the promise and, in the simple view, what is left out: one quiet line
+        let promise = t(
+            "Only cache files. Bookmarks, passwords, history and your files stay.",
+            "Yalnızca önbellek dosyaları. Yer imleri, parolalar, geçmiş ve dosyaların kalır.",
+            "Nur Cache-Dateien. Lesezeichen, Passwörter, Verlauf und deine Dateien bleiben.",
+            "Solo archivos de caché. Marcadores, contraseñas, historial y tus archivos se quedan.",
+            "캐시 파일만 정리해요. 북마크, 비밀번호, 방문 기록과 내 파일은 그대로 남아요.",
+        );
+        let left_out = visible.iter().any(|f| !self.checked.contains(&f.item.id) && f.running.is_none());
+        let safety = if !self.advanced && left_out {
+            let left = t(
+                "Development caches and the Recycle Bin are left out.",
+                "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda.",
+                "Entwicklungswerkzeuge und der Papierkorb bleiben außen vor.",
+                "Las cachés de desarrollo y la Papelera de reciclaje quedan fuera.",
+                "개발 캐시와 휴지통은 제외되어 있어요.",
+            );
+            format!("{promise}  ·  {left}")
+        } else {
+            promise.to_string()
+        };
         body = body.child(
             h_flex()
                 .items_center()
                 .gap(px(6.0 * z))
                 .child(icon(ICON_SHIELD, 14.0 * z, p.text_tertiary))
-                .child(
-                    div()
-                        .text_size(px(12.0 * z))
-                        .text_color(p.text_secondary)
-                        .child(t(
-                            "Only cache files. Bookmarks, passwords, history and your files stay.",
-                            "Yalnızca önbellek dosyaları. Yer imleri, parolalar, geçmiş ve dosyaların kalır.",
-                            "Nur Cache-Dateien. Lesezeichen, Passwörter, Verlauf und deine Dateien bleiben.",
-                            "Solo archivos de caché. Marcadores, contraseñas, historial y tus archivos se quedan.",
-                            "캐시 파일만 정리해요. 북마크, 비밀번호, 방문 기록과 내 파일은 그대로 남아요.",
-                        )),
-                ),
+                .child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(safety)),
         );
 
-        // in the simple view, say what is being left out; the tab just below is the way to see it
-        let left_out = visible.iter().any(|f| !self.checked.contains(&f.item.id) && f.running.is_none());
-        if !self.advanced && left_out {
-            body = body.child(
-                div()
-                    .pl(px(20.0 * z))
-                    .text_size(px(12.0 * z))
-                    .text_color(p.text_tertiary)
-                    .child(t(
-                        "Development caches and the Recycle Bin are left out.",
-                        "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda.",
-                        "Entwicklungswerkzeuge und der Papierkorb bleiben außen vor.",
-                        "Las cachés de desarrollo y la Papelera de reciclaje quedan fuera.",
-                        "개발 캐시와 휴지통은 제외되어 있어요.",
-                    )),
-            );
-        }
-        // what earlier cleans freed, added up from the clean log
+        // footer: what earlier cleans freed on the left, the weekly switch on the right
+        let mut foot = h_flex().w_full().items_center().gap(px(8.0 * z));
         if let Some(r) = &self.receipt {
-            body = body.child(
-                div()
-                    .pl(px(20.0 * z))
-                    .text_size(px(11.5 * z))
-                    .text_color(p.text_tertiary)
-                    .child(receipt_line(r)),
-            );
+            foot = foot.child(div().text_size(px(11.0 * z)).text_color(p.text_tertiary).child(receipt_line(r)));
         }
-        body = body.child(self.schedule_row(z, cx));
+        foot = foot.child(div().flex_1()).child(self.schedule_row(z, cx));
+        body = body.child(foot);
         body.into_any_element()
     }
 
@@ -1640,9 +1629,31 @@ impl Sweep {
             .child(tab("rs-page-usage", t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량"), self.page == Page::Usage, Box::new(on_usage)))
             .child(tab("rs-page-large", t("Large files", "Büyük dosyalar", "Große Dateien", "Archivos grandes", "큰 파일"), self.page == Page::Large, Box::new(on_large)))
             .child(tab("rs-page-memory", t("Memory", "Bellek", "Arbeitsspeicher", "Memoria", "메모리"), self.page == Page::Memory, Box::new(on_memory)))
-            .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)))
-            .child(tab("rs-page-settings", t("Settings", "Ayarlar", "Einstellungen", "Ajustes", "설정"), self.page == Page::Settings, Box::new(on_settings)));
-        h_flex().w_full().items_center().child(seg).child(div().flex_1()).into_any_element()
+            .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)));
+        // Settings sits apart at the right end, behind a gear, rather than as a sixth tab in the row
+        let settings_on = self.page == Page::Settings;
+        let gear = h_flex()
+            .id(ElementId::Name("rs-page-settings".into()))
+            .h(px(28.0 * z))
+            .px(px(10.0 * z))
+            .gap(px(5.0 * z))
+            .items_center()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(if settings_on { p.accent } else { p.border })
+            .bg(if settings_on { Hsla { a: 0.16, ..p.text } } else { p.hover })
+            .cursor_pointer()
+            .tab_index(0)
+            .on_click(on_settings)
+            .child(icon(ICON_SETTINGS, 14.0 * z, if settings_on { p.accent } else { p.text_secondary }))
+            .child(
+                div()
+                    .text_size(px(12.5 * z))
+                    .font_weight(if settings_on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                    .text_color(if settings_on { p.text } else { p.text_secondary })
+                    .child(t("Settings", "Ayarlar", "Einstellungen", "Ajustes", "설정")),
+            );
+        h_flex().w_full().items_center().child(seg).child(div().flex_1()).child(gear).into_any_element()
     }
 
     fn tabs_row(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
