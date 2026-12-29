@@ -460,6 +460,147 @@ pub fn scan_with_cache(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenPr
     report
 }
 
+/// A file the large-file walk found.
+pub(crate) struct BigFile {
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+/// What the large-file walk found, and whether it stopped before the end.
+pub(crate) struct BigReport {
+    pub files: Vec<BigFile>,
+    pub partial: bool,
+    pub folders: u64,
+}
+
+/// One folder for the large-file walk: where it is, and how it is opened off its parent's
+/// handle on Windows (the same relative open the scan uses).
+struct BigJob {
+    dir: PathBuf,
+    up: Option<Up>,
+}
+
+struct BigQueue {
+    jobs: VecDeque<BigJob>,
+    active: usize,
+    stop: bool,
+}
+
+struct BigShared {
+    queue: Mutex<BigQueue>,
+    ready: Condvar,
+    files: Mutex<Vec<BigFile>>,
+    folders: AtomicU64,
+    partial: AtomicBool,
+}
+
+/// The largest files of at least `min_bytes` under `dirs`, largest first, at most `limit`.
+/// The same work queue and the same bulk listing as the scan: a folder is listed once, sizes
+/// come back with the listing, and the subfolders go to the back of the queue, so the walk is
+/// breadth-first and a big file at the top of the folder is found before the deep trees.
+/// Links are never followed. `budget` caps the whole walk; `partial` says it ran out.
+pub(crate) fn big_files(dirs: &[PathBuf], min_bytes: u64, budget: Duration, limit: usize) -> BigReport {
+    let deadline = Instant::now() + budget;
+    let initial: VecDeque<BigJob> = dirs.iter().map(|d| BigJob { dir: d.clone(), up: None }).collect();
+    if initial.is_empty() {
+        return BigReport { files: Vec::new(), partial: false, folders: 0 };
+    }
+    let shared = BigShared {
+        queue: Mutex::new(BigQueue { jobs: initial, active: 0, stop: false }),
+        ready: Condvar::new(),
+        files: Mutex::new(Vec::new()),
+        folders: AtomicU64::new(0),
+        partial: AtomicBool::new(false),
+    };
+    let n = worker_count(dirs.len());
+    std::thread::scope(|scope| {
+        for _ in 0..n {
+            scope.spawn(|| {
+                below_normal();
+                big_walk(&shared, min_bytes, deadline);
+            });
+        }
+    });
+    let mut files = shared.files.into_inner().unwrap_or_else(|e| e.into_inner());
+    files.sort_by_key(|f| std::cmp::Reverse(f.bytes));
+    files.truncate(limit);
+    BigReport { files, partial: shared.partial.load(Ordering::Acquire), folders: shared.folders.load(Ordering::Acquire) }
+}
+
+fn big_walk(shared: &BigShared, min_bytes: u64, deadline: Instant) {
+    let mut entries: Vec<Entry> = Vec::with_capacity(512);
+    let mut big: Vec<BigFile> = Vec::new();
+    loop {
+        let job = {
+            let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if q.stop {
+                    return;
+                }
+                if let Some(j) = q.jobs.pop_front() {
+                    q.active += 1;
+                    break j;
+                }
+                if q.active == 0 {
+                    shared.ready.notify_all();
+                    return;
+                }
+                q = shared.ready.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        if Instant::now() >= deadline {
+            shared.partial.store(true, Ordering::Release);
+            let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.stop = true;
+            q.jobs.clear();
+            q.active -= 1;
+            shared.ready.notify_all();
+            return;
+        }
+        shared.folders.fetch_add(1, Ordering::Relaxed);
+        entries.clear();
+        big.clear();
+        let mut kids: Vec<BigJob> = Vec::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt as _;
+            let held = open_job(&job.dir, job.up.as_ref());
+            if let Some(h) = &held {
+                list_handle(h.0, &mut entries);
+            }
+            for e in &entries {
+                let path = job.dir.join(std::ffi::OsString::from_wide(&e.name));
+                if e.is_dir {
+                    kids.push(BigJob { dir: path, up: held.as_ref().map(|h| Up { parent: Arc::clone(h), name: e.name.clone() }) });
+                } else if e.len >= min_bytes {
+                    big.push(BigFile { path, bytes: e.len });
+                }
+            }
+            // `held` drops here; the child jobs keep the handle alive through their `Arc`
+        }
+        #[cfg(not(windows))]
+        {
+            list_dir(&job.dir, &mut entries);
+            for e in &entries {
+                if e.is_dir {
+                    kids.push(BigJob { dir: e.path.clone(), up: None });
+                } else if e.len >= min_bytes {
+                    big.push(BigFile { path: e.path.clone(), bytes: e.len });
+                }
+            }
+        }
+        if !big.is_empty() {
+            shared.files.lock().unwrap_or_else(|e| e.into_inner()).extend(big.drain(..));
+        }
+        let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.active -= 1;
+        for kid in kids {
+            q.jobs.push_back(kid);
+        }
+        shared.ready.notify_all();
+    }
+}
+
 /// What one item's walk has collected for the cache: the file reference numbers of the folders
 /// it opened, and whether every folder it had to name could be. An open that fails leaves a
 /// hole in the watch set, and an item with a hole is never served from the cache.
