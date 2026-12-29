@@ -7,8 +7,9 @@
   Browser, Electron and WebView2 caches, shader caches, temp files and package caches, found by the way
   programs lay their folders out, never history, cookies, passwords or your own files.<br>
   An add-on for <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a>, written in Rust.<br>
-  Beside the cleaner it has a Memory page that shows what is using RAM and which program keeps
-  asking for more, and a Startup page that switches sign-in programs the way Task Manager does.
+  Beside the cleaner it has a Usage page with the size of every folder on each fixed drive, a
+  Memory page that shows what is using RAM and which program keeps asking for more, and a Startup
+  page that switches sign-in programs the way Task Manager does.
 </p>
 
 <table align="center">
@@ -98,9 +99,19 @@ use Task Manager and the entry is exactly as it was. Entries that start for ever
 under `HKEY_LOCAL_MACHINE` and need an administrator, so they are listed with a lock and no
 switch; the rest are switched as you, with no elevation.
 
+## Folder usage
+
+**Usage** shows where the space on a fixed drive went. Pick a drive and RustySweep reads every
+folder once, read-only, showing how many folders and files it has seen so far; **Stop** ends the
+walk early and says so. It then lists the folders largest first with their size, their share of
+the folder above (`Users 250 GB 64%`), and a bar; click a folder to open it and click a name in
+the breadcrumb to go back. Everything comes from the one walk, so opening a folder is instant.
+Links are never followed, nothing on the page can be deleted, and a walk stops itself after ten
+minutes. `rustysweep --usage C:\` prints the same tree from a command line (`--depth N`, `--json`).
+
 ## Large files and the weekly clean
 
-**Large files** is the fourth page. It lists the files over 50 MB in your own folder, largest
+**Large files** lists the files over 50 MB in your own folder, largest
 first, with the folder each one is in. Nothing on that page can be deleted; it answers where the
 space went when no cache explains it. The walk stops after 20 seconds and says so if it did not
 reach the end.
