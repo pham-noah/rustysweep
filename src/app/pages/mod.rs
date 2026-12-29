@@ -3,5 +3,6 @@
 
 mod large;
 mod memory;
+mod settings;
 mod startup;
 mod usage;

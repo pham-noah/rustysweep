@@ -126,6 +126,16 @@ impl Palette {
         }
     }
 
+    /// The same palette with another accent: fills, selection edge and text on the accent
+    /// follow it, using the same light/dark shade rules as the two constructors.
+    pub fn with_accent(mut self, base: u32) -> Palette {
+        let accent = if self.dark { accent_shades(base).0 } else { mix_rgb(base, 0x000000, 0.28) };
+        self.accent = hex(accent);
+        self.accent_text = accent_on(accent);
+        self.selection_border = hexa(accent, 0.55);
+        self
+    }
+
     pub fn dark() -> Self {
         Self::dark_accent(0x2DD4BF)
     }

@@ -16,6 +16,10 @@ use crate::scan::Found;
 pub struct Settings {
     /// Item ids left out of every clean (`rule:temp`, `chromium:...`, `recycle:c:` ...).
     pub excluded: BTreeSet<String>,
+    /// An accent colour picked in the window (`#RRGGBB`); None follows rustyfiles' look.
+    pub accent: Option<String>,
+    /// Use the administrator fast scan for Usage when Windows grants it. Off unless picked.
+    pub admin_scan: bool,
 }
 
 impl Settings {
