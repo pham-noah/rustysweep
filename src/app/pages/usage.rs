@@ -26,10 +26,23 @@ impl Sweep {
             current: 0,
         });
         cx.notify();
+        let admin = self.settings.admin_scan;
         cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
-                .spawn(async move { usage::usage(&drive.root, USAGE_BUDGET, &progress, &cancel) })
+                .spawn(async move {
+                    let cache_dir = Roots::from_env().local_app_data.join(rs_core::ID);
+                    if admin && drive.total > 0 {
+                        let cp = usage::checkpoint(&drive.root);
+                        if let Some(tree) = elevated_usage(&drive.root, USAGE_BUDGET)
+                            && plausible(&drive, &tree)
+                        {
+                            usage::remember(&drive.root, &tree, &cache_dir, cp);
+                            return tree;
+                        }
+                    }
+                    usage::usage(&drive.root, USAGE_BUDGET, &progress, &cancel, Some(&cache_dir))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(v) = this.usage.as_mut()
@@ -208,19 +221,68 @@ impl Sweep {
             )),
             Some(v) => match &v.report {
                 None => {
-                let (folders, files, _) = v.progress.snapshot();
-                card(
-                    v_flex()
+                    let (folders, files, _) = v.progress.snapshot();
+                    let mut col = v_flex()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
                         .px(px(18.0 * z))
-                        .py(px(14.0 * z))
-                        .child(
+                        .pt(px(14.0 * z))
+                        .gap(px(8.0 * z))
+                        .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(i18n::usage_reading(folders, files)));
+                    let preview = v.progress.preview();
+                    if preview.is_empty() {
+                        col = col.child(div().flex_1());
+                    } else {
+                        let total: u64 = preview.iter().map(|(_, b)| *b).sum::<u64>().max(1);
+                        col = col.child(
                             div()
-                                .text_size(px(13.0 * z))
-                                .text_color(p.text_secondary)
-                                .child(i18n::usage_reading(folders, files)),
-                        )
-                        .into_any_element(),
-                )
+                                .text_size(px(11.5 * z))
+                                .text_color(p.text_tertiary)
+                                .child(t("Biggest folders so far", "Şimdiye kadarki en büyük klasörler", "Größte Ordner bisher", "Carpetas más grandes hasta ahora", "지금까지 가장 큰 폴더")),
+                        );
+                        let mut rows: Vec<AnyElement> = Vec::new();
+                        for (name, bytes) in preview.iter().take(12) {
+                            let share = (*bytes as f32 / total as f32).clamp(0.0, 1.0);
+                            rows.push(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(px(10.0 * z))
+                                    .px(px(10.0 * z))
+                                    .py(px(5.0 * z))
+                                    .rounded(px(8.0))
+                                    .bg(p.tile_bg)
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .gap(px(3.0 * z))
+                                            .child(div().text_size(px(12.5 * z)).text_color(p.text).whitespace_nowrap().overflow_hidden().child(name.clone()))
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .h(px(3.0 * z))
+                                                    .rounded(px(2.0))
+                                                    .bg(Hsla { a: 0.08, ..p.text })
+                                                    .overflow_hidden()
+                                                    .child(div().h_full().w(relative(share)).bg(p.accent)),
+                                            ),
+                                    )
+                                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).whitespace_nowrap().child(human(*bytes)))
+                                    .into_any_element(),
+                            );
+                        }
+                        col = col.child(
+                            div()
+                                .id("rs-usage-live")
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .overflow_y_scroll()
+                                .child(v_flex().w_full().gap(px(6.0)).pb(px(16.0 * z)).children(rows)),
+                        );
+                    }
+                    card(col.into_any_element())
                 }
                 Some(u) => {
                 let cur = v.current.min(u.nodes.len().saturating_sub(1));
@@ -375,4 +437,72 @@ impl Sweep {
         };
         v_flex().flex_1().min_h(px(0.0)).gap(px(10.0)).child(top).child(body).into_any_element()
     }
+}
+
+/// A fast-scan tree is only trusted when it looks like the drive: a real tree whose total is in
+/// the right order against the drive's used space.
+fn plausible(drive: &usage::Drive, tree: &usage::Usage) -> bool {
+    if tree.nodes.len() < 2 || !tree.complete {
+        return false;
+    }
+    let used = drive.total.saturating_sub(drive.free);
+    if used == 0 {
+        return true;
+    }
+    let bytes = tree.root().bytes;
+    bytes <= used.saturating_add(used / 5) && bytes >= used / 2
+}
+
+/// Asks Windows for administrator permission (a UAC prompt) and runs `rustysweep --usage-mft`
+/// raised, which reads the volume's file table and writes the tree to a temp file this reads
+/// back. `None` when the person says no, the helper fails, or it is not Windows; the caller
+/// then walks normally. Nothing but reading happens to the drive; the one file written is ours.
+#[cfg(windows)]
+fn elevated_usage(root: &std::path::Path, budget: std::time::Duration) -> Option<usage::Usage> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let exe = std::env::current_exe().ok()?;
+    let out = std::env::temp_dir()
+        .join(format!("rustysweep-mft-{}-{}.bin", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_file(&out);
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let params: Vec<u16> = format!("--usage-mft \"{}\" \"{}\" --budget {}", root.display(), out.display(), budget.as_secs())
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = SW_HIDE;
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok == 0 || info.hProcess.is_null() {
+        let _ = std::fs::remove_file(&out);
+        return None;
+    }
+    unsafe {
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 1u32;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        if code != 0 {
+            let _ = std::fs::remove_file(&out);
+            return None;
+        }
+    }
+    let tree = usage::read_tree(&out);
+    let _ = std::fs::remove_file(&out);
+    tree
+}
+
+#[cfg(not(windows))]
+fn elevated_usage(_root: &std::path::Path, _budget: std::time::Duration) -> Option<usage::Usage> {
+    None
 }

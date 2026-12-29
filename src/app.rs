@@ -21,7 +21,7 @@ use rs_core::{Group, Roots, clean, large, mem, rules, schedule, startup, usage};
 use crate::glass::{self, Glass, Poll};
 use crate::i18n::{self, t};
 use crate::look::{self, Look, Watch};
-use crate::palette::Palette;
+use crate::palette::{self, Palette};
 
 mod pages;
 
@@ -84,7 +84,7 @@ struct Row {
 }
 
 /// Which page the window shows: the disk cleaner, the folder sizes on each drive, the big files
-/// in the user's folder, what memory is doing, or what starts at sign-in.
+/// in the user's folder, what memory is doing, what starts at sign-in, or the settings.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Disk,
@@ -92,6 +92,7 @@ enum Page {
     Large,
     Memory,
     Startup,
+    Settings,
 }
 
 /// The Usage page's state: the drive being looked at, the walk running or finished, and which
@@ -432,9 +433,12 @@ fn icon(path: &'static str, size_px: f32, color: Hsla) -> Icon {
 
 impl Sweep {
     fn new(look: Look, look_watch: Watch, theme_arg: Option<String>, lang_arg: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let p = look.palette;
         let settings_path = settings_path();
         let settings = Settings::load(&settings_path);
+        let p = match settings.accent.as_deref().and_then(palette::parse_hex) {
+            Some(base) => look.palette.with_accent(base),
+            None => look.palette,
+        };
         let mut this = Sweep {
             focus: cx.focus_handle(),
             look,
@@ -876,7 +880,11 @@ impl Sweep {
         i18n::set_language(new_look.language.as_deref().or(self.lang_arg.as_deref()));
         Theme::change(if new_look.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
         let shown = self.glass_shown;
-        let palette = if shown { new_look.palette.over_glass(new_look.surface) } else { new_look.palette };
+        let mut base = new_look.palette;
+        if let Some(hex) = self.settings.accent.as_deref().and_then(palette::parse_hex) {
+            base = base.with_accent(hex);
+        }
+        let palette = if shown { base.over_glass(new_look.surface) } else { base };
         self.p = palette;
         if shown {
             window.set_background_appearance(WindowBackgroundAppearance::Transparent);
@@ -900,7 +908,11 @@ impl Sweep {
 
     /// Over the glass the palette thins (see `Palette::over_glass`); over Mica it is the plain one.
     fn palette_for(&self, glass_shown: bool) -> Palette {
-        if glass_shown { self.look.palette.over_glass(self.look.surface) } else { self.look.palette }
+        let mut base = self.look.palette;
+        if let Some(hex) = self.settings.accent.as_deref().and_then(palette::parse_hex) {
+            base = base.with_accent(hex);
+        }
+        if glass_shown { base.over_glass(self.look.surface) } else { base }
     }
 
     /// The light catching the top edge of a pane over the glass (rustyfiles' glass look); over
@@ -1594,6 +1606,10 @@ impl Sweep {
         let on_memory = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_memory(cx));
         let on_large = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_large(cx));
         let on_startup = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_startup(cx));
+        let on_settings = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.page = Page::Settings;
+            cx.notify();
+        });
         let tab = |id: &'static str, label: &'static str, active: bool, click: ClickHandler| -> AnyElement {
             let base = div()
                 .id(ElementId::Name(id.into()))
@@ -1624,7 +1640,8 @@ impl Sweep {
             .child(tab("rs-page-usage", t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량"), self.page == Page::Usage, Box::new(on_usage)))
             .child(tab("rs-page-large", t("Large files", "Büyük dosyalar", "Große Dateien", "Archivos grandes", "큰 파일"), self.page == Page::Large, Box::new(on_large)))
             .child(tab("rs-page-memory", t("Memory", "Bellek", "Arbeitsspeicher", "Memoria", "메모리"), self.page == Page::Memory, Box::new(on_memory)))
-            .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)));
+            .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)))
+            .child(tab("rs-page-settings", t("Settings", "Ayarlar", "Einstellungen", "Ajustes", "설정"), self.page == Page::Settings, Box::new(on_settings)));
         h_flex().w_full().items_center().child(seg).child(div().flex_1()).into_any_element()
     }
 
@@ -1950,6 +1967,7 @@ impl Render for Sweep {
             Page::Large => self.large_page(z, cx),
             Page::Memory => self.memory_page(z),
             Page::Startup => self.startup_page(z, view.clone()),
+            Page::Settings => self.settings_page(z, cx),
         };
         let titlebar_bg = self.titlebar_bg();
         let bar_fg = p.text_secondary;

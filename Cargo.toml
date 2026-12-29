@@ -38,7 +38,7 @@ raw-window-handle = "0.6"
 log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_Registry", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.59", features = ["Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Foundation"] }
 
 [patch.crates-io]
 # gelenmedya's GPUI fork, the one rustyfiles and its add-ons are built on: the live glass engine

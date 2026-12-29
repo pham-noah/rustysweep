@@ -28,7 +28,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cache::{self, DirNumbers, ItemRecord, SizeCache};
-use crate::usage::{Progress, Usage, UsageNode};
+use crate::usage::{Progress, Reuse, Usage, UsageNode};
 use crate::usn::Gate;
 use crate::{discover::Item, platform, usn};
 
@@ -618,21 +618,25 @@ struct UsageQueue {
 struct UsageShared {
     queue: Mutex<UsageQueue>,
     ready: Condvar,
-    nodes: Mutex<Vec<UsageNode>>,
     stopped: AtomicBool,
 }
 
 /// Walks `root` and returns every folder's size for `usage::Usage`, largest subfolders first.
 /// Same work queue, bulk listing and parent-handle opens as the scan; links are never followed
-/// (the listing leaves them out). `budget` and `cancel` stop it early and the tree read so far
-/// is returned, marked not complete.
-pub(crate) fn folder_usage(root: &Path, budget: Duration, progress: &Progress, cancel: &AtomicBool) -> Usage {
+/// (the listing leaves them out). The queue is worked depth-first so the folders a person opens
+/// first are finished first. With `reuse`, a folder whose FRN the change journal did not name
+/// since the saved tree was written is filled from that tree whole, without listing it.
+/// `budget` and `cancel` stop it early and the tree read so far is returned, marked not complete.
+pub(crate) fn folder_usage(root: &Path, budget: Duration, progress: &Progress, cancel: &AtomicBool, reuse: Option<&Reuse>) -> Usage {
     let deadline = Instant::now() + budget;
-    let root_node = UsageNode { parent: usize::MAX, name: root.to_string_lossy().to_string(), bytes: 0, own: 0, files: 0 };
+    {
+        let mut nodes = progress.nodes.lock().unwrap_or_else(|e| e.into_inner());
+        nodes.clear();
+        nodes.push(UsageNode { parent: usize::MAX, frn: 0, name: root.to_string_lossy().to_string(), bytes: 0, own: 0, files: 0 });
+    }
     let shared = UsageShared {
         queue: Mutex::new(UsageQueue { jobs: VecDeque::from([UsageJob { node: 0, dir: root.to_path_buf(), up: None }]), active: 0, stop: false }),
         ready: Condvar::new(),
-        nodes: Mutex::new(vec![root_node]),
         stopped: AtomicBool::new(false),
     };
     let n = worker_count(usize::MAX);
@@ -640,16 +644,16 @@ pub(crate) fn folder_usage(root: &Path, budget: Duration, progress: &Progress, c
         for _ in 0..n {
             scope.spawn(|| {
                 below_normal();
-                usage_walk(&shared, progress, cancel, deadline);
+                usage_walk(&shared, progress, cancel, deadline, reuse);
             });
         }
     });
     let stopped = shared.stopped.load(Ordering::Acquire);
-    let nodes = shared.nodes.into_inner().unwrap_or_else(|e| e.into_inner());
+    let nodes = std::mem::take(&mut *progress.nodes.lock().unwrap_or_else(|e| e.into_inner()));
     Usage::settle(nodes, !stopped)
 }
 
-fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, deadline: Instant) {
+fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, deadline: Instant, reuse: Option<&Reuse>) {
     #[cfg(windows)]
     use std::os::windows::ffi::OsStringExt as _;
     let mut entries: Vec<Entry> = Vec::with_capacity(512);
@@ -661,7 +665,8 @@ fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, de
                 if q.stop {
                     return;
                 }
-                if let Some(j) = q.jobs.pop_front() {
+                // depth-first: the last folder found is worked next
+                if let Some(j) = q.jobs.pop_back() {
                     q.active += 1;
                     break j;
                 }
@@ -685,25 +690,66 @@ fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, de
         entries.clear();
         kids.clear();
         #[cfg(windows)]
-        {
-            let held = open_job(&job.dir, job.up.as_ref());
+        let held = open_job(&job.dir, job.up.as_ref());
+        #[cfg(windows)]
+        let frn = held.as_ref().and_then(|h| handle_frn(h.0)).unwrap_or(0);
+        #[cfg(not(windows))]
+        let frn = 0u64;
+        #[cfg(windows)]
+        let reused = 'reuse: {
+            let Some(r) = reuse else { break 'reuse false };
+            if frn == 0 || r.dirty.contains(&frn) {
+                break 'reuse false;
+            }
+            let Some(&ci) = r.by_frn.get(&frn) else { break 'reuse false };
+            let src = r.cache.node(ci);
+            let mut nodes = progress.nodes.lock().unwrap_or_else(|e| e.into_inner());
+            {
+                let n = &mut nodes[job.node];
+                n.frn = frn;
+                // bytes start at own on every node: the settle pass adds children up once, so a
+                // copied subtree lands on exactly the totals it was saved with
+                n.bytes = src.own;
+                n.own = src.own;
+                n.files = src.files;
+            }
+            // the stored subtree under it, unchanged
+            let mut stack: Vec<(usize, usize)> = r.cache.children(ci).iter().rev().map(|&c| (c, job.node)).collect();
+            while let Some((c, parent)) = stack.pop() {
+                let cn = r.cache.node(c);
+                let idx = nodes.len();
+                nodes.push(UsageNode { parent, frn: cn.frn, name: cn.name.clone(), bytes: cn.own, own: cn.own, files: cn.files });
+                for &k in r.cache.children(c).iter().rev() {
+                    stack.push((k, idx));
+                }
+            }
+            drop(nodes);
+            progress.files.fetch_add(src.files, Ordering::Relaxed);
+            progress.bytes.fetch_add(src.bytes, Ordering::Relaxed);
+            true
+        };
+        #[cfg(not(windows))]
+        let reused = {
+            let _ = reuse;
+            false
+        };
+        if !reused {
+            #[cfg(windows)]
             if let Some(h) = &held {
                 list_handle(h.0, &mut entries);
             }
+            #[cfg(windows)]
             let mut own = 0u64;
+            #[cfg(windows)]
             let mut own_files = 0u64;
+            #[cfg(windows)]
             {
-                let mut nodes = shared.nodes.lock().unwrap_or_else(|e| e.into_inner());
+                let mut nodes = progress.nodes.lock().unwrap_or_else(|e| e.into_inner());
                 for e in &entries {
                     if e.is_dir {
+                        let name = String::from_utf16_lossy(&e.name);
                         let idx = nodes.len();
-                        nodes.push(UsageNode {
-                            parent: job.node,
-                            name: String::from_utf16_lossy(&e.name),
-                            bytes: 0,
-                            own: 0,
-                            files: 0,
-                        });
+                        nodes.push(UsageNode { parent: job.node, frn: 0, name: name.clone(), bytes: 0, own: 0, files: 0 });
                         kids.push(UsageJob {
                             node: idx,
                             dir: job.dir.join(std::ffi::OsString::from_wide(&e.name)),
@@ -715,31 +761,22 @@ fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, de
                     }
                 }
                 let n = &mut nodes[job.node];
+                n.frn = frn;
                 n.bytes = n.bytes.saturating_add(own);
                 n.own = n.own.saturating_add(own);
                 n.files += own_files;
             }
-            progress.files.fetch_add(own_files, Ordering::Relaxed);
-            progress.bytes.fetch_add(own, Ordering::Relaxed);
-            // `held` drops here; the child jobs keep the handle alive through their `Arc`
-        }
-        #[cfg(not(windows))]
-        {
-            list_dir(&job.dir, &mut entries);
-            let mut own = 0u64;
-            let mut own_files = 0u64;
+            #[cfg(not(windows))]
             {
-                let mut nodes = shared.nodes.lock().unwrap_or_else(|e| e.into_inner());
+                list_dir(&job.dir, &mut entries);
+                let mut own = 0u64;
+                let mut own_files = 0u64;
+                let mut nodes = progress.nodes.lock().unwrap_or_else(|e| e.into_inner());
                 for e in &entries {
                     if e.is_dir {
+                        let name = e.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| e.path.display().to_string());
                         let idx = nodes.len();
-                        nodes.push(UsageNode {
-                            parent: job.node,
-                            name: e.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| e.path.display().to_string()),
-                            bytes: 0,
-                            own: 0,
-                            files: 0,
-                        });
+                        nodes.push(UsageNode { parent: job.node, frn: 0, name, bytes: 0, own: 0, files: 0 });
                         kids.push(UsageJob { node: idx, dir: e.path.clone(), up: None });
                     } else {
                         own = own.saturating_add(e.len);
@@ -750,9 +787,15 @@ fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, de
                 n.bytes = n.bytes.saturating_add(own);
                 n.own = n.own.saturating_add(own);
                 n.files += own_files;
+                progress.files.fetch_add(own_files, Ordering::Relaxed);
+                progress.bytes.fetch_add(own, Ordering::Relaxed);
             }
-            progress.files.fetch_add(own_files, Ordering::Relaxed);
-            progress.bytes.fetch_add(own, Ordering::Relaxed);
+            #[cfg(windows)]
+            {
+                progress.files.fetch_add(own_files, Ordering::Relaxed);
+                progress.bytes.fetch_add(own, Ordering::Relaxed);
+                // `held` drops here; the child jobs keep the handle alive through their `Arc`
+            }
         }
         let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
         q.active -= 1;

@@ -79,6 +79,11 @@ fn main() {
         let budget = budget_from(&args);
         std::process::exit(run_clean(json_out, budget));
     }
+    if args.iter().any(|a| a == "--usage-mft") {
+        let root = flag_value(&args, "--usage-mft").unwrap_or_default();
+        let out = args.iter().position(|a| a == "--usage-mft").and_then(|i| args.get(i + 2)).cloned().unwrap_or_default();
+        std::process::exit(run_usage_mft(&root, &out, budget_from(&args)));
+    }
     if args.iter().any(|a| a == "--usage") {
         let path = flag_value(&args, "--usage").unwrap_or_else(|| ".".into());
         let depth = args.iter().position(|a| a == "--depth").and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<usize>().ok()).unwrap_or(2);
@@ -125,6 +130,26 @@ fn print_help() {
 }
 
 /// `--budget N` in seconds, else [`SCAN_BUDGET`].
+/// `--usage-mft <folder> <out>`: the administrator fast scan. Reads the volume's Master File
+/// Table (needs an administrator; Windows grants it through the UAC prompt the window raises)
+/// and writes the folder tree to `out`. Exit 0 on success, 3 when the fast path is unavailable
+/// so the caller falls back to the ordinary walk. Read-only: nothing is written to the volume.
+fn run_usage_mft(root: &str, out: &str, budget: Duration) -> i32 {
+    let root = std::path::PathBuf::from(root);
+    if out.is_empty() {
+        return 3;
+    }
+    let progress = rs_core::usage::Progress::default();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let Some(tree) = rs_core::mft::usage_from_mft(&root, budget, &progress, &cancel) else {
+        return 3;
+    };
+    match rs_core::usage::write_tree(std::path::Path::new(out), &root, &tree) {
+        Ok(()) => 0,
+        Err(_) => 3,
+    }
+}
+
 /// `--usage <folder>`: every folder's size under the folder, largest first. Read-only; links
 /// are never followed. `depth` limits how deep the printed tree goes (0 prints the total alone).
 fn run_usage(root: &str, depth: usize, budget: Duration, json_out: bool) -> i32 {
@@ -136,7 +161,8 @@ fn run_usage(root: &str, depth: usize, budget: Duration, json_out: bool) -> i32 
     let progress = rs_core::usage::Progress::default();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let started = std::time::Instant::now();
-    let u = rs_core::usage::usage(&root, budget, &progress, &cancel);
+    let cache_dir = rs_core::Roots::from_env().local_app_data.join(rs_core::ID);
+    let u = rs_core::usage::usage(&root, budget, &progress, &cancel, Some(&cache_dir));
     let secs = started.elapsed().as_secs_f32();
     if json_out {
         println!("{}", serde_json::to_string_pretty(&usage_json(&u, 0, depth)).unwrap_or_default());

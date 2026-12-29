@@ -6,6 +6,7 @@ pub mod discover;
 pub mod large;
 pub mod log;
 pub mod mem;
+pub mod mft;
 pub mod platform;
 pub mod rules;
 pub mod safety;
