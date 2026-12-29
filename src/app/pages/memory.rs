@@ -27,7 +27,9 @@ impl Sweep {
                 .child(sweep_line(p))
                 .into_any_element();
         };
-        let cached_color = Hsla { a: 0.38, ..p.text };
+        // cached is warm amber and free is a faint neutral, so the two never read alike
+        let cached_color = Hsla { h: 0.085, s: 0.82, l: 0.58, a: 0.92 };
+        let free_color = if p.dark { Hsla { a: 0.10, ..p.text } } else { Hsla { a: 0.08, ..p.text } };
         let total = m.total.max(1) as f32;
         let seg = |bytes: u64, color: Hsla, glow: f32| {
             div()
@@ -104,7 +106,7 @@ impl Sweep {
                             .gap(px(14.0 * z))
                             .child(legend_item(p.accent, t("In use", "Kullanımda", "In Benutzung", "En uso", "사용 중"), human(m.in_use)))
                             .child(legend_item(cached_color, t("Cached", "Önbellekte", "Zwischengespeichert", "En caché", "캐시됨"), human(m.cached)))
-                            .child(legend_item(Hsla { a: 0.22, ..p.text }, t("Free", "Boş", "Frei", "Libre", "여유"), human(m.free)))
+                            .child(legend_item(free_color, t("Free", "Boş", "Frei", "Libre", "여유"), human(m.free)))
                             .child(div().flex_1())
                             .child(
                                 div()

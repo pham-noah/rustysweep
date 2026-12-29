@@ -191,14 +191,31 @@ pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
             let build = look::windows_build();
             let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
             let look_path = look::resolve_path(std::env::var_os("RUSTYFILES_LOOK").as_deref(), exe_dir.as_deref());
-            let resolved = match look_path.as_deref().and_then(look::load) {
-                Some(f) => look::resolve(&f, build),
+            let from_file = look_path.as_deref().and_then(look::load).map(|f| look::resolve(&f, build));
+            let resolved = match &from_file {
+                Some(l) => l.clone(),
                 None => {
                     let system_dark = matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
                     look::fallback(theme_arg.as_deref(), system_dark, build)
                 }
             };
-            let own_settings = Settings::load(&settings_path());
+            let own_path = settings_path();
+            let first_run = !own_path.exists();
+            let mut own_settings = Settings::load(&own_path);
+            // first start under rustyfiles: its look picks the theme once, then Settings owns it
+            if first_run && let Some(raw) = &from_file {
+                own_settings.theme = Some(
+                    if raw.glass {
+                        "hyperglass"
+                    } else if raw.dark {
+                        "dark"
+                    } else {
+                        "light"
+                    }
+                    .to_string(),
+                );
+                let _ = own_settings.save(&own_path);
+            }
             let raw_resolved = resolved;
             let resolved = look::theme_override(raw_resolved.clone(), own_settings.theme.as_deref(), build);
             i18n::set_language(resolved.language.as_deref().or(lang_arg.as_deref()));

@@ -136,7 +136,7 @@ impl Sweep {
         {
             let current_theme = self.settings.theme.clone();
             let choices: [(&str, Option<&str>, &str, &str); 4] = [
-                ("auto", None, ICON_MONITOR, t("Follow rustyfiles", "rustyfiles'ı izle", "Wie rustyfiles", "Seguir a rustyfiles", "rustyfiles 따르기")),
+                ("auto", None, ICON_MONITOR, t("Normal", "Normal", "Normal", "Normal", "기본")),
                 ("dark", Some("dark"), ICON_MOON, t("Dark", "Koyu", "Dunkel", "Oscuro", "어둡게")),
                 ("light", Some("light"), ICON_SUN, t("Light", "Açık", "Hell", "Claro", "밝게")),
                 ("hyperglass", Some("hyperglass"), ICON_DROPLETS, "HyperGlass"),
