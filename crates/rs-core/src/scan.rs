@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use crate::cache::{self, DirNumbers, ItemRecord, SizeCache};
 use crate::usage::{Progress, Reuse, Usage, UsageNode};
 use crate::usn::Gate;
-use crate::{discover::Item, platform, usn};
+use crate::{discover::Item, platform, usage, usn};
 
 /// Whether another program holds a file open. Tests hand in their own.
 pub trait OpenProbe: Send + Sync {
@@ -602,6 +602,16 @@ fn big_walk(shared: &BigShared, min_bytes: u64, deadline: Instant) {
     }
 }
 
+/// The extension of a listing entry's name, which the Windows listing gives as UTF-16: the
+/// same rule as [`crate::usage::extension_of`].
+#[cfg(windows)]
+fn extension_of_wide(name: &[u16]) -> String {
+    match name.iter().rposition(|&c| c == b'.' as u16) {
+        Some(i) if i > 0 && i + 1 < name.len() => String::from_utf16_lossy(&name[i + 1..]).to_lowercase(),
+        _ => crate::usage::NO_EXTENSION.to_string(),
+    }
+}
+
 /// One folder waiting to be walked for the usage tree, and which node it fills.
 struct UsageJob {
     node: usize,
@@ -615,10 +625,33 @@ struct UsageQueue {
     stop: bool,
 }
 
+/// A file for the drive's largest list: where it is, its bytes, and the FRN of the folder it
+/// sits in (so a changed folder's old entries can be dropped when a saved tree is reused).
+type BigEntry = (String, u64, u64);
+
 struct UsageShared {
     queue: Mutex<UsageQueue>,
     ready: Condvar,
     stopped: AtomicBool,
+    /// The largest files seen so far, merged at most once per worker.
+    biggest: Mutex<Vec<BigEntry>>,
+    /// The smallest size that can still make the largest list; 0 until it holds
+    /// [`crate::usage::BIGGEST_MAX`] files.
+    floor: AtomicU64,
+}
+
+/// Keeps the largest list sorted, trimmed to `BIGGEST_MAX`, and updates the floor.
+fn trim_biggest(list: &mut Vec<BigEntry>) {
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    list.truncate(crate::usage::BIGGEST_MAX);
+}
+
+fn biggest_floor(list: &[BigEntry]) -> u64 {
+    if list.len() >= crate::usage::BIGGEST_MAX {
+        list.last().map(|e| e.1).unwrap_or(0)
+    } else {
+        0
+    }
 }
 
 /// Walks `root` and returns every folder's size for `usage::Usage`, largest subfolders first.
@@ -632,12 +665,22 @@ pub(crate) fn folder_usage(root: &Path, budget: Duration, progress: &Progress, c
     {
         let mut nodes = progress.nodes.lock().unwrap_or_else(|e| e.into_inner());
         nodes.clear();
-        nodes.push(UsageNode { parent: usize::MAX, frn: 0, name: root.to_string_lossy().to_string(), bytes: 0, own: 0, files: 0 });
+        nodes.push(UsageNode { parent: usize::MAX, frn: 0, name: root.to_string_lossy().to_string(), bytes: 0, own: 0, files: 0, own_types: Vec::new() });
     }
+    // the saved largest files stay unless their folder is read again this time (it offers its
+    // files once more, so keeping the old entry would double it)
+    let mut seeded: Vec<BigEntry> = match reuse {
+        Some(r) => r.cache.biggest_with_folders().into_iter().filter(|(_, _, frn)| !r.dirty.contains(frn)).collect(),
+        None => Vec::new(),
+    };
+    trim_biggest(&mut seeded);
+    let floor = biggest_floor(&seeded);
     let shared = UsageShared {
         queue: Mutex::new(UsageQueue { jobs: VecDeque::from([UsageJob { node: 0, dir: root.to_path_buf(), up: None }]), active: 0, stop: false }),
         ready: Condvar::new(),
         stopped: AtomicBool::new(false),
+        biggest: Mutex::new(seeded),
+        floor: AtomicU64::new(floor),
     };
     let n = worker_count(usize::MAX);
     std::thread::scope(|scope| {
@@ -650,10 +693,26 @@ pub(crate) fn folder_usage(root: &Path, budget: Duration, progress: &Progress, c
     });
     let stopped = shared.stopped.load(Ordering::Acquire);
     let nodes = std::mem::take(&mut *progress.nodes.lock().unwrap_or_else(|e| e.into_inner()));
-    Usage::settle(nodes, !stopped)
+    let mut usage = Usage::settle(nodes, !stopped);
+    let biggest = std::mem::take(&mut *shared.biggest.lock().unwrap_or_else(|e| e.into_inner()));
+    usage.attach_biggest(biggest);
+    usage
 }
 
+/// One worker: walk folders until the queue is empty, then merge its own largest-file list
+/// into the shared one once.
 fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, deadline: Instant, reuse: Option<&Reuse>) {
+    let mut big: Vec<BigEntry> = Vec::new();
+    usage_walk_jobs(shared, progress, cancel, deadline, reuse, &mut big);
+    if !big.is_empty() {
+        let mut all = shared.biggest.lock().unwrap_or_else(|e| e.into_inner());
+        all.append(&mut big);
+        trim_biggest(&mut all);
+        shared.floor.store(biggest_floor(&all), Ordering::Relaxed);
+    }
+}
+
+fn usage_walk_jobs(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, deadline: Instant, reuse: Option<&Reuse>, big: &mut Vec<BigEntry>) {
     #[cfg(windows)]
     use std::os::windows::ffi::OsStringExt as _;
     let mut entries: Vec<Entry> = Vec::with_capacity(512);
@@ -712,13 +771,14 @@ fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, de
                 n.bytes = src.own;
                 n.own = src.own;
                 n.files = src.files;
+                n.own_types = src.own_types.clone();
             }
             // the stored subtree under it, unchanged
             let mut stack: Vec<(usize, usize)> = r.cache.children(ci).iter().rev().map(|&c| (c, job.node)).collect();
             while let Some((c, parent)) = stack.pop() {
                 let cn = r.cache.node(c);
                 let idx = nodes.len();
-                nodes.push(UsageNode { parent, frn: cn.frn, name: cn.name.clone(), bytes: cn.own, own: cn.own, files: cn.files });
+                nodes.push(UsageNode { parent, frn: cn.frn, name: cn.name.clone(), bytes: cn.own, own: cn.own, files: cn.files, own_types: cn.own_types.clone() });
                 for &k in r.cache.children(c).iter().rev() {
                     stack.push((k, idx));
                 }
@@ -743,13 +803,16 @@ fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, de
             #[cfg(windows)]
             let mut own_files = 0u64;
             #[cfg(windows)]
+            let mut types: Vec<(String, u64)> = Vec::new();
+            #[cfg(windows)]
             {
+                let floor = shared.floor.load(Ordering::Relaxed);
                 let mut nodes = progress.nodes.lock().unwrap_or_else(|e| e.into_inner());
                 for e in &entries {
                     if e.is_dir {
                         let name = String::from_utf16_lossy(&e.name);
                         let idx = nodes.len();
-                        nodes.push(UsageNode { parent: job.node, frn: 0, name: name.clone(), bytes: 0, own: 0, files: 0 });
+                        nodes.push(UsageNode { parent: job.node, frn: 0, name, bytes: 0, own: 0, files: 0, own_types: Vec::new() });
                         kids.push(UsageJob {
                             node: idx,
                             dir: job.dir.join(std::ffi::OsString::from_wide(&e.name)),
@@ -758,6 +821,11 @@ fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, de
                     } else {
                         own = own.saturating_add(e.len);
                         own_files += 1;
+                        usage::add_type(&mut types, extension_of_wide(&e.name), e.len);
+                        if e.len > floor {
+                            let path = job.dir.join(std::ffi::OsString::from_wide(&e.name)).to_string_lossy().into_owned();
+                            big.push((path, e.len, frn));
+                        }
                     }
                 }
                 let n = &mut nodes[job.node];
@@ -765,28 +833,37 @@ fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, de
                 n.bytes = n.bytes.saturating_add(own);
                 n.own = n.own.saturating_add(own);
                 n.files += own_files;
+                n.own_types = types;
             }
             #[cfg(not(windows))]
             {
                 list_dir(&job.dir, &mut entries);
+                let floor = shared.floor.load(Ordering::Relaxed);
                 let mut own = 0u64;
                 let mut own_files = 0u64;
+                let mut types: Vec<(String, u64)> = Vec::new();
                 let mut nodes = progress.nodes.lock().unwrap_or_else(|e| e.into_inner());
                 for e in &entries {
                     if e.is_dir {
                         let name = e.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| e.path.display().to_string());
                         let idx = nodes.len();
-                        nodes.push(UsageNode { parent: job.node, frn: 0, name, bytes: 0, own: 0, files: 0 });
+                        nodes.push(UsageNode { parent: job.node, frn: 0, name, bytes: 0, own: 0, files: 0, own_types: Vec::new() });
                         kids.push(UsageJob { node: idx, dir: e.path.clone(), up: None });
                     } else {
                         own = own.saturating_add(e.len);
                         own_files += 1;
+                        let name = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        usage::add_type(&mut types, usage::extension_of(&name), e.len);
+                        if e.len > floor {
+                            big.push((e.path.to_string_lossy().into_owned(), e.len, 0));
+                        }
                     }
                 }
                 let n = &mut nodes[job.node];
                 n.bytes = n.bytes.saturating_add(own);
                 n.own = n.own.saturating_add(own);
                 n.files += own_files;
+                n.own_types = types;
                 progress.files.fetch_add(own_files, Ordering::Relaxed);
                 progress.bytes.fetch_add(own, Ordering::Relaxed);
             }
@@ -795,6 +872,12 @@ fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, de
                 progress.files.fetch_add(own_files, Ordering::Relaxed);
                 progress.bytes.fetch_add(own, Ordering::Relaxed);
                 // `held` drops here; the child jobs keep the handle alive through their `Arc`
+            }
+            // a worker's own list stays small: past two full lists it trims itself and the
+            // smallest size that can still make it is raised for every worker
+            if big.len() >= 2 * usage::BIGGEST_MAX {
+                trim_biggest(big);
+                shared.floor.fetch_max(big.last().map(|e| e.1).unwrap_or(0), Ordering::Relaxed);
             }
         }
         let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());

@@ -41,6 +41,9 @@ pub struct UsageNode {
     pub own: u64,
     /// Files sitting directly in this folder.
     pub files: u64,
+    /// Bytes of the files directly in this folder per extension (lowercase, no dot;
+    /// [`NO_EXTENSION`] for files without one). Small: one entry per kind seen there.
+    pub own_types: Vec<(String, u64)>,
 }
 
 /// A finished or stopped walk of one drive.
@@ -54,6 +57,39 @@ pub struct Usage {
     count: Vec<u32>,
     /// true when the whole drive was walked; false when it was stopped early.
     pub complete: bool,
+    /// Bytes per file extension over the whole drive, largest first.
+    pub types: Vec<(String, u64)>,
+    /// The largest files in the drive: path and bytes, largest first, at most [`BIGGEST_MAX`].
+    pub biggest: Vec<(String, u64)>,
+    /// The folder each `biggest` entry sits in (its FRN), so a saved tree can drop the ones a
+    /// changed folder has to be read again for.
+    biggest_frn: Vec<u64>,
+    /// Unix seconds when this tree was read; 0 when the fast scan handed it over before it was
+    /// saved.
+    pub scanned_at: u64,
+    /// The scan saved before this one, when there was a saved tree to compare with.
+    pub last: Option<LastScan>,
+}
+
+/// What the scan before this one said on a drive: when it ran, how big the drive was then, and
+/// the size of each folder directly under the drive root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LastScan {
+    /// Unix seconds when that scan ran.
+    pub at: u64,
+    /// Bytes in the whole drive then.
+    pub total: u64,
+    /// The folders directly under the drive then: name and bytes, largest first.
+    pub top: Vec<(String, u64)>,
+}
+
+impl LastScan {
+    /// Bytes `folder` held in that scan, if it was there then (names compare without case, as
+    /// on NTFS).
+    pub fn bytes_of(&self, folder: &str) -> Option<u64> {
+        let want = folder.to_lowercase();
+        self.top.iter().find(|(n, _)| n.to_lowercase() == want).map(|(_, b)| *b)
+    }
 }
 
 impl Usage {
@@ -122,11 +158,46 @@ impl Usage {
             count[p] += 1;
             children.push(i);
         }
-        Usage { nodes, children, first, count, complete }
+        let types = type_totals(&nodes);
+        Usage {
+            nodes,
+            children,
+            first,
+            count,
+            complete,
+            types,
+            biggest: Vec::new(),
+            biggest_frn: Vec::new(),
+            scanned_at: 0,
+            last: None,
+        }
+    }
+
+    /// Attaches the largest files the walk found: path, bytes and the FRN of the folder each
+    /// sits in. Kept largest-first, at most [`BIGGEST_MAX`].
+    pub(crate) fn attach_biggest(&mut self, mut files: Vec<(String, u64, u64)>) {
+        files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        files.truncate(BIGGEST_MAX);
+        self.biggest = files.iter().map(|(p, b, _)| (p.clone(), *b)).collect();
+        self.biggest_frn = files.iter().map(|(_, _, f)| *f).collect();
+    }
+
+    /// The saved largest files with their folder FRNs, for seeding the next walk's list.
+    pub(crate) fn biggest_with_folders(&self) -> Vec<(String, u64, u64)> {
+        self.biggest.iter().zip(self.biggest_frn.iter().copied().chain(std::iter::repeat(0))).map(|((p, b), f)| (p.clone(), *b, f)).collect()
+    }
+
+    /// What this tree says, for the next scan to compare against.
+    pub(crate) fn summary(&self) -> LastScan {
+        LastScan {
+            at: self.scanned_at,
+            total: self.root().bytes,
+            top: self.children(0).iter().map(|&c| (self.nodes[c].name.clone(), self.nodes[c].bytes)).collect(),
+        }
     }
 
     fn encode(&self, volume: &str, journal: Option<Checkpoint>) -> Vec<u8> {
-        let mut out = Vec::with_capacity(64 + self.nodes.len() * 48);
+        let mut out = Vec::with_capacity(64 + self.nodes.len() * 52);
         out.extend_from_slice(MAGIC);
         put_str(&mut out, volume);
         match journal {
@@ -137,6 +208,7 @@ impl Usage {
             }
             None => out.push(0),
         }
+        out.extend_from_slice(&self.scanned_at.to_le_bytes());
         out.extend_from_slice(&(self.nodes.len() as u32).to_le_bytes());
         for n in &self.nodes {
             let parent = if n.parent == usize::MAX { u32::MAX } else { n.parent as u32 };
@@ -146,6 +218,17 @@ impl Usage {
             out.extend_from_slice(&n.own.to_le_bytes());
             out.extend_from_slice(&n.files.to_le_bytes());
             put_str(&mut out, &n.name);
+            out.extend_from_slice(&(n.own_types.len().min(u16::MAX as usize) as u16).to_le_bytes());
+            for (ext, bytes) in n.own_types.iter().take(u16::MAX as usize) {
+                put_str(&mut out, ext);
+                out.extend_from_slice(&bytes.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&(self.biggest.len() as u32).to_le_bytes());
+        for (i, (path, bytes)) in self.biggest.iter().enumerate() {
+            put_str(&mut out, path);
+            out.extend_from_slice(&bytes.to_le_bytes());
+            out.extend_from_slice(&self.biggest_frn.get(i).copied().unwrap_or(0).to_le_bytes());
         }
         out
     }
@@ -166,6 +249,7 @@ impl Usage {
         } else {
             None
         };
+        let scanned_at = get_u64(&mut r)?;
         let count = get_u32(&mut r)? as usize;
         if count == 0 || count > 50_000_000 {
             return None;
@@ -178,6 +262,13 @@ impl Usage {
             let own = get_u64(&mut r)?;
             let files = get_u64(&mut r)?;
             let name = get_str(&mut r)?;
+            let kinds = get_u16(&mut r)? as usize;
+            let mut own_types = Vec::with_capacity(kinds.min(64));
+            for _ in 0..kinds {
+                let ext = get_str(&mut r)?;
+                let total = get_u64(&mut r)?;
+                own_types.push((ext, total));
+            }
             let parent = if parent == u32::MAX {
                 if i == 0 {
                     usize::MAX
@@ -189,13 +280,77 @@ impl Usage {
             } else {
                 return None;
             };
-            nodes.push(UsageNode { parent, frn, name, bytes, own, files });
+            nodes.push(UsageNode { parent, frn, name, bytes, own, files, own_types });
         }
-        Some((volume, journal, Usage::index(nodes, true)))
+        let mut usage = Usage::index(nodes, true);
+        usage.scanned_at = scanned_at;
+        let kinds = get_u32(&mut r)? as usize;
+        if kinds > BIGGEST_MAX {
+            return None;
+        }
+        let mut biggest = Vec::with_capacity(kinds);
+        let mut biggest_frn = Vec::with_capacity(kinds);
+        for _ in 0..kinds {
+            let path = get_str(&mut r)?;
+            let bytes = get_u64(&mut r)?;
+            let frn = get_u64(&mut r)?;
+            biggest.push((path, bytes));
+            biggest_frn.push(frn);
+        }
+        usage.biggest = biggest;
+        usage.biggest_frn = biggest_frn;
+        Some((volume, journal, usage))
     }
 }
 
-const MAGIC: &[u8] = b"RSUSE1";
+/// The most files [`Usage::biggest`] remembers.
+pub const BIGGEST_MAX: usize = 200;
+
+/// The extension a file without one is filed under.
+pub const NO_EXTENSION: &str = "(none)";
+
+const MAGIC: &[u8] = b"RSUSE2";
+
+/// The extension of a file name, lowercase and without the dot: `photo.JPG` is `jpg`,
+/// `a.tar.gz` is `gz`. A name with no dot, a dot only in front (`.gitignore`) or only at the end
+/// (`notes.`) has no extension: [`NO_EXTENSION`].
+pub fn extension_of(name: &str) -> String {
+    match name.rfind('.') {
+        Some(i) if i > 0 && i + 1 < name.len() => name[i + 1..].to_lowercase(),
+        _ => NO_EXTENSION.to_string(),
+    }
+}
+
+/// Adds `bytes` to `list`'s entry for `ext`, making one when there is none yet. `list` is one
+/// folder's own files, so it is a handful of entries and a linear look is cheapest.
+pub(crate) fn add_type(list: &mut Vec<(String, u64)>, ext: String, bytes: u64) {
+    if bytes == 0 || ext.is_empty() {
+        return;
+    }
+    match list.iter_mut().find(|(e, _)| *e == ext) {
+        Some((_, total)) => *total = total.saturating_add(bytes),
+        None => list.push((ext, bytes)),
+    }
+}
+
+/// The whole tree's bytes per extension, largest first, from every folder's own files.
+fn type_totals(nodes: &[UsageNode]) -> Vec<(String, u64)> {
+    let mut sums: HashMap<&str, u64> = HashMap::new();
+    for n in nodes {
+        for (ext, bytes) in &n.own_types {
+            *sums.entry(ext.as_str()).or_insert(0) += *bytes;
+        }
+    }
+    let mut out: Vec<(String, u64)> = sums.into_iter().map(|(e, b)| (e.to_string(), b)).collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+fn get_u16(r: &mut &[u8]) -> Option<u16> {
+    let v = u16::from_le_bytes(r.get(..2)?.try_into().ok()?);
+    *r = &r[2..];
+    Some(v)
+}
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
     let b = s.as_bytes();
@@ -377,7 +532,11 @@ pub fn usage(root: &Path, budget: Duration, progress: &Progress, cancel: &Atomic
         (Some(st), Some((by_frn, dirty))) => Some(Reuse { cache: &st.usage, by_frn, dirty }),
         _ => None,
     };
-    let result = crate::scan::folder_usage(root, budget, progress, cancel, reuse.as_ref());
+    // what the saved tree said a moment ago, so the page can show what grew since
+    let previous: Option<LastScan> = store.as_ref().map(|st| st.usage.summary()).filter(|s| s.at > 0);
+    let mut result = crate::scan::folder_usage(root, budget, progress, cancel, reuse.as_ref());
+    result.last = previous;
+    result.scanned_at = unix_now();
     if !result.complete || !enabled {
         return result;
     }
@@ -385,6 +544,11 @@ pub fn usage(root: &Path, budget: Duration, progress: &Progress, cancel: &Atomic
         let _ = Store::write(dir, &volume, Some(cp), &result);
     }
     result
+}
+
+/// Seconds since the Unix epoch, 0 when the clock is before it.
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 
@@ -413,12 +577,17 @@ pub fn read_tree(path: &Path) -> Option<Usage> {
 
 /// Saves a finished tree as the drive's remembered tree, matching `journal` (from `checkpoint`
 /// taken before the tree was read). Nothing is saved without a journal position to check it by.
-pub fn remember(root: &Path, usage: &Usage, cache_dir: &Path, journal: Option<Checkpoint>) {
+/// The tree is stamped with now and given the saved scan it is about to replace, so the page
+/// can show what grew since.
+pub fn remember(root: &Path, usage: &mut Usage, cache_dir: &Path, journal: Option<Checkpoint>) {
     let volume = crate::usn::volume_of(root);
     if volume.is_empty() || !usage.complete {
         return;
     }
     if let Some(cp) = journal {
+        let previous = Store::load(cache_dir, &volume).map(|st| st.usage.summary()).filter(|s| s.at > 0);
+        usage.last = previous;
+        usage.scanned_at = unix_now();
         let _ = Store::write(cache_dir, &volume, Some(cp), usage);
     }
 }
@@ -439,4 +608,103 @@ fn free_space(root: &Path) -> (u64, u64) {
 #[cfg(not(windows))]
 fn free_space(_root: &Path) -> (u64, u64) {
     (0, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(parent: usize, name: &str, own_types: &[(&str, u64)]) -> UsageNode {
+        let types: Vec<(String, u64)> = own_types.iter().map(|(e, b)| (e.to_string(), *b)).collect();
+        let own: u64 = types.iter().map(|(_, b)| *b).sum();
+        UsageNode { parent, frn: 0, name: name.to_string(), bytes: own, own, files: if own > 0 { 1 } else { 0 }, own_types: types }
+    }
+
+    #[test]
+    fn an_extension_is_lowercase_after_the_last_dot_or_none() {
+        assert_eq!(extension_of("photo.JPG"), "jpg");
+        assert_eq!(extension_of("a.tar.gz"), "gz");
+        assert_eq!(extension_of("x.Mp4"), "mp4");
+        assert_eq!(extension_of("README"), NO_EXTENSION);
+        assert_eq!(extension_of(".gitignore"), NO_EXTENSION);
+        assert_eq!(extension_of("notes."), NO_EXTENSION);
+        assert_eq!(extension_of(""), NO_EXTENSION);
+        assert_eq!(NO_EXTENSION, "(none)");
+    }
+
+    #[test]
+    fn the_types_of_every_folder_add_up_to_the_drives_breakdown() {
+        let nodes = vec![
+            node(usize::MAX, "C:\\", &[]),
+            node(0, "Users", &[]),
+            node(1, "a.SQLITE", &[("sqlite", 300), ("txt", 20)]),
+            node(1, "b", &[("txt", 10), ("(none)", 5)]),
+        ];
+        let u = Usage::settle(nodes, true);
+        assert_eq!(u.types, vec![("sqlite".to_string(), 300), ("txt".to_string(), 30), ("(none)".to_string(), 5)]);
+        assert_eq!(u.types.iter().map(|(_, b)| *b).sum::<u64>(), u.root().bytes);
+        assert!(u.biggest.is_empty(), "a settled tree has no largest files until the walk attaches them");
+    }
+
+    #[test]
+    fn a_tree_survives_a_write_and_a_read_with_its_types_biggest_and_time() {
+        let nodes = vec![
+            node(usize::MAX, "C:\\", &[]),
+            node(0, "Users", &[]),
+            node(1, "a", &[("sqlite", 300), ("txt", 20)]),
+            node(1, "b", &[("txt", 10), ("(none)", 5)]),
+        ];
+        let mut u = Usage::settle(nodes, true);
+        u.scanned_at = 1_767_225_600;
+        u.attach_biggest(vec![
+            ("C:\\Users\\b\\copy.bin".into(), 400, 7),
+            ("C:\\Users\\b\\blob.bin".into(), 900, 7),
+            ("C:\\Users\\a\\x.txt".into(), 20, 8),
+        ]);
+        assert_eq!(u.biggest[0], ("C:\\Users\\b\\blob.bin".to_string(), 900), "attached largest first");
+        assert_eq!(u.biggest.len(), 3);
+        let bytes = u.encode("C:\\", Some(Checkpoint { journal_id: 5, next_usn: 99 }));
+        assert!(bytes.starts_with(b"RSUSE2"));
+        let (volume, cp, back) = Usage::decode(&bytes).expect("decodes");
+        assert_eq!(volume, "C:\\");
+        assert_eq!(cp.map(|c| (c.journal_id, c.next_usn)), Some((5, 99)));
+        assert_eq!(back.scanned_at, 1_767_225_600);
+        assert_eq!(back.types, u.types);
+        assert_eq!(back.biggest, u.biggest);
+        assert_eq!(back.biggest_with_folders(), u.biggest_with_folders());
+        assert_eq!(back.nodes[3].own_types, vec![("txt".to_string(), 10), ("(none)".to_string(), 5)]);
+        assert_eq!((back.root().bytes, back.complete), (u.root().bytes, true));
+        // the summary for the next scan names the folders under the root
+        let s = back.summary();
+        assert_eq!((s.total, s.top.len()), (back.root().bytes, 1), "only Users sits under the root");
+        assert_eq!(s.top[0], ("Users".to_string(), back.root().bytes));
+        assert_eq!(back.last, None, "the compared scan is not part of the saved tree");
+
+        // a tree saved under the old magic is not read as this format
+        let mut old = bytes.clone();
+        old[..6].copy_from_slice(b"RSUSE1");
+        assert!(Usage::decode(&old).is_none());
+        // a cut-off file is rejected whole
+        assert!(Usage::decode(&bytes[..bytes.len() / 2]).is_none());
+    }
+
+    #[test]
+    fn the_largest_list_is_capped_at_the_kept_number() {
+        let nodes = vec![node(usize::MAX, "C:\\", &[]), node(0, "a", &[("bin", 1)])];
+        let mut u = Usage::settle(nodes, true);
+        let many: Vec<(String, u64, u64)> = (0..(BIGGEST_MAX + 50)).map(|i| (format!("C:\\a\\f{i}.bin"), i as u64 + 1, 9)).collect();
+        u.attach_biggest(many);
+        assert_eq!(u.biggest.len(), BIGGEST_MAX);
+        assert_eq!(u.biggest[0].1, (BIGGEST_MAX + 50) as u64);
+                assert_eq!(u.biggest[BIGGEST_MAX - 1].1, 51);
+        assert_eq!(u.biggest_with_folders()[0].2, 9, "each entry keeps its folder FRN");
+    }
+
+    #[test]
+    fn a_saved_scan_compares_folder_names_without_case() {
+        let last = LastScan { at: 100, total: 500, top: vec![("Users".into(), 300), ("Windows".into(), 200)] };
+        assert_eq!(last.bytes_of("users"), Some(300));
+        assert_eq!(last.bytes_of("WINDOWS"), Some(200));
+        assert_eq!(last.bytes_of("Program Files"), None);
+    }
 }

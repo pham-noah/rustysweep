@@ -166,14 +166,52 @@ fn run_usage(root: &str, depth: usize, budget: Duration, json_out: bool) -> i32 
     let u = rs_core::usage::usage(&root, budget, &progress, &cancel, Some(&cache_dir));
     let secs = started.elapsed().as_secs_f32();
     if json_out {
-        println!("{}", serde_json::to_string_pretty(&usage_json(&u, 0, depth)).unwrap_or_default());
+        let mut doc = usage_json(&u, 0, depth);
+        doc["types"] = json!(u.types.iter().map(|(ext, bytes)| json!({ "extension": ext, "bytes": bytes })).collect::<Vec<_>>());
+        doc["biggest"] = json!(u.biggest.iter().map(|(path, bytes)| json!({ "path": path, "bytes": bytes })).collect::<Vec<_>>());
+        doc["scanned_at"] = json!(u.scanned_at);
+        if let Some(last) = &u.last {
+            doc["last_scan"] = json!({
+                "at": last.at,
+                "total": last.total,
+                "top": last.top.iter().map(|(name, bytes)| json!({ "name": name, "bytes": bytes })).collect::<Vec<_>>(),
+            });
+        }
+        println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
     } else {
         usage_print(&u, 0, depth, 0);
+        print_usage_extra(&u);
         let (folders, files, _) = progress.snapshot();
         let tail = if u.complete { "" } else { " (stopped early)" };
         println!("\n{} in {} folders, {} files, read in {:.1} s{}", human(u.root().bytes), folders, files, secs, tail);
     }
     0
+}
+
+/// Under the folder tree: bytes per file type, the biggest files, and how the drive changed
+/// since the scan saved before this one.
+fn print_usage_extra(u: &rs_core::usage::Usage) {
+    if !u.types.is_empty() {
+        println!("\nFile types:");
+        for (ext, bytes) in u.types.iter().take(12) {
+            println!("  {:<12} {}", ext, human(*bytes));
+        }
+    }
+    if !u.biggest.is_empty() {
+        println!("\nBiggest files:");
+        for (path, bytes) in u.biggest.iter().take(12) {
+            println!("  {:>10}  {}", human(*bytes), path);
+        }
+    }
+    if let Some(last) = &u.last {
+        let delta = u.root().bytes as i128 - last.total as i128;
+        let change = if delta == 0 {
+            "no change".to_string()
+        } else {
+            format!("{}{}", if delta > 0 { "+" } else { "-" }, human(delta.unsigned_abs() as u64))
+        };
+        println!("\nSince the last scan ({}): {change}", rs_core::log::date_of(last.at));
+    }
 }
 
 fn usage_print(u: &rs_core::usage::Usage, node: usize, depth: usize, indent: usize) {

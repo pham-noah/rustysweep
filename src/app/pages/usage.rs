@@ -28,6 +28,7 @@ impl Sweep {
             current: 0,
             sort_alpha: false,
             treemap: false,
+            filter: String::new(),
         });
         cx.notify();
         let admin = self.settings.admin_scan;
@@ -38,10 +39,10 @@ impl Sweep {
                     let cache_dir = Roots::from_env().local_app_data.join(rs_core::ID);
                     if admin && drive.total > 0 {
                         let cp = usage::checkpoint(&drive.root);
-                        if let Some(tree) = elevated_usage(&drive.root, USAGE_BUDGET)
+                        if let Some(mut tree) = elevated_usage(&drive.root, USAGE_BUDGET)
                             && plausible(&drive, &tree)
                         {
-                            usage::remember(&drive.root, &tree, &cache_dir, cp);
+                            usage::remember(&drive.root, &mut tree, &cache_dir, cp);
                             return tree;
                         }
                     }
@@ -89,9 +90,86 @@ impl Sweep {
         cx.notify();
     }
 
+    /// The filter box in the Usage header: typing narrows the open folder's rows to the folders
+    /// whose name contains it. Click it to type; Esc or the × clears it.
+    fn usage_filter_box(&self, z: f32, cx: &mut Context<Self>, window: &Window) -> AnyElement {
+        let p = self.p;
+        let text = self.usage.as_ref().map(|v| v.filter.clone()).unwrap_or_default();
+        let focused = self.usage_filter_focus.is_focused(window);
+        let on_focus = cx.listener(|this, _: &ClickEvent, window, cx| {
+            window.focus(&this.usage_filter_focus, cx);
+            cx.notify();
+        });
+        let on_key = cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+            let Some(v) = this.usage.as_mut() else { return };
+            let key = ev.keystroke.key.as_str();
+            if key == "backspace" {
+                v.filter.pop();
+            } else if key == "escape" {
+                v.filter.clear();
+            } else if let Some(ch) = ev.keystroke.key_char.as_deref() {
+                let m = &ev.keystroke.modifiers;
+                if ch.is_empty() || m.control || m.platform || m.function {
+                    return;
+                }
+                v.filter.push_str(ch);
+            } else {
+                return;
+            }
+            cx.notify();
+        });
+        let clear = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            if let Some(v) = this.usage.as_mut() {
+                v.filter.clear();
+            }
+            cx.notify();
+        });
+        let placeholder = t("Filter folders", "Klasör süz", "Ordner filtern", "Filtrar carpetas", "폴더 필터");
+        h_flex()
+            .id("rs-usage-filter")
+            .track_focus(&self.usage_filter_focus)
+            .w(px(168.0 * z))
+            .h(px(30.0 * z))
+            .px(px(9.0 * z))
+            .items_center()
+            .gap(px(6.0 * z))
+            .rounded(px(8.0))
+            .bg(p.tile_bg)
+            .border_1()
+            .border_color(if focused { Hsla { a: 0.7, ..p.accent } } else { p.border })
+            .when(focused && p.glow, |d| d.shadow(vec![BoxShadow::new(px(0.), px(0.), Hsla { a: 0.35, ..p.accent }).blur_radius(px(8.0 * z))]))
+            .cursor_pointer()
+            .on_click(on_focus)
+            .on_key_down(on_key)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_size(px(12.0 * z))
+                    .text_color(if text.is_empty() { p.text_tertiary } else { p.text })
+                    .child(if text.is_empty() { placeholder.to_string() } else { text.clone() }),
+            )
+            .when(!text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("rs-usage-filter-clear")
+                        .cursor_pointer()
+                        .px(px(4.0 * z))
+                        .text_size(px(14.0 * z))
+                        .text_color(p.text_tertiary)
+                        .hover(|s| s.text_color(p.text))
+                        .on_click(clear)
+                        .child("×"),
+                )
+            })
+            .into_any_element()
+    }
+
     /// The Usage page: pick a fixed drive, watch the counters while it is read, then open the
     /// biggest folders by clicking into them.
-    pub(in crate::app) fn usage_page(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn usage_page(&self, z: f32, cx: &mut Context<Self>, window: &Window) -> AnyElement {
         let p = self.p;
         let title = t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량");
         let subtitle = t(
@@ -129,6 +207,10 @@ impl Sweep {
                     .child(div().text_size(px(18.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
                     .child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(subtitle)),
             );
+        // the filter only means something once there are folders to filter
+        if self.usage.as_ref().is_some_and(|v| v.report.is_some()) {
+            head = head.child(self.usage_filter_box(z, cx, window));
+        }
         if let Some(v) = &self.usage {
             if v.scanning {
                 let on_stop = cx.listener(|this, _: &ClickEvent, _w, cx| this.stop_usage(cx));
@@ -333,6 +415,18 @@ impl Sweep {
                         );
                     }
                 }
+                // how the drive changed since the scan saved before this one
+                let since: Option<(String, bool)> = u.last.as_ref().filter(|l| l.at > 0).map(|last| {
+                    let delta = u.root().bytes as i128 - last.total as i128;
+                    let date = rs_core::log::date_of(last.at);
+                    let text = if delta == 0 {
+                        i18n::usage_since(None, &date)
+                    } else {
+                        let signed = format!("{}{}", if delta > 0 { "+" } else { "-" }, human(delta.unsigned_abs() as u64));
+                        i18n::usage_since(Some(&signed), &date)
+                    };
+                    (text, delta > 0)
+                });
                 let mut header = v_flex()
                     .w_full()
                     .gap(px(4.0 * z))
@@ -351,8 +445,17 @@ impl Sweep {
                                     .child(t("in this folder", "bu klasörde", "in diesem Ordner", "en esta carpeta", "이 폴더에서")),
                             ),
                     )
-                    .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(i18n::usage_here(u.children(cur).len(), node.files)))
-                    .child({
+                    .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(i18n::usage_here(u.children(cur).len(), node.files)));
+                if let Some((text, up)) = &since {
+                    header = header.child(
+                        div()
+                            .text_size(px(11.5 * z))
+                            .font_features(tnum())
+                            .text_color(if *up { p.accent } else { p.text_tertiary })
+                            .child(text.clone()),
+                    );
+                }
+                header = header.child({
                         let mut folder = std::path::PathBuf::from(u.node(0).name.clone());
                         for &idx in chain.iter().skip(1) {
                             folder.push(&u.node(idx).name);
@@ -406,12 +509,19 @@ impl Sweep {
                     header = header.child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(stopped_early));
                 }
                 let all = u.children(cur);
+                // the filter narrows the rows to folders whose name contains what was typed
+                let needle = v.filter.trim().to_lowercase();
+                let matching: Vec<usize> = all
+                    .iter()
+                    .copied()
+                    .filter(|&c| needle.is_empty() || u.node(c).name.to_lowercase().contains(&needle))
+                    .collect();
                 let ordered: Vec<usize> = if v.sort_alpha {
-                    let mut o = all.to_vec();
+                    let mut o = matching;
                     o.sort_by_key(|&c| u.node(c).name.to_lowercase());
                     o
                 } else {
-                    all.to_vec()
+                    matching
                 };
                 let shown = ordered.len().min(USAGE_ROWS);
                 let mut rows: Vec<AnyElement> = Vec::new();
@@ -423,6 +533,24 @@ impl Sweep {
                     let n = u.node(c);
                     let share = (n.bytes as f32 / parent_bytes).clamp(0.0, 1.0);
                     let pct = (share * 100.0).round() as u32;
+                    // a top folder that grew since the saved scan says so
+                    let grew: Option<AnyElement> = if cur == 0 {
+                        u.last.as_ref().and_then(|last| growth_since(last, &n.name, n.bytes)).map(|diff| {
+                            div()
+                                .text_size(px(10.5 * z))
+                                .font_features(tnum())
+                                .text_color(p.accent)
+                                .px(px(6.0 * z))
+                                .py(px(2.0 * z))
+                                .rounded(px(5.0))
+                                .bg(Hsla { a: 0.13, ..p.accent })
+                                .whitespace_nowrap()
+                                .child(i18n::growth_chip(&human(diff)))
+                                .into_any_element()
+                        })
+                    } else {
+                        None
+                    };
                     let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         if let Some(v) = this.usage.as_mut() {
                             v.current = c;
@@ -477,6 +605,7 @@ impl Sweep {
                                             }),
                                     ),
                             )
+                            .children(grew)
                             .child(
                                 div()
                                     .text_size(px(12.5 * z))
@@ -497,38 +626,194 @@ impl Sweep {
                     .px(px(16.0 * z))
                     .pt(px(10.0 * z))
                     .child(header);
-                if all.len() > shown {
-                    col = col.child(
+                let mut left = v_flex().flex_1().min_w(px(0.0)).min_h(px(0.0)).gap(px(4.0 * z));
+                if ordered.len() > shown {
+                    left = left.child(
                         div()
                             .text_size(px(11.5 * z))
                             .text_color(p.text_tertiary)
-                            .child(i18n::usage_more(all.len() - shown)),
+                            .child(i18n::usage_more(ordered.len() - shown)),
                     );
                 }
                 if rows.is_empty() {
-                    col = col.child(
+                    let none = if needle.is_empty() {
+                        t("This folder has no subfolders.", "Bu klasörde alt klasör yok.", "Dieser Ordner hat keine Unterordner.", "Esta carpeta no tiene subcarpetas.", "이 폴더에는 하위 폴더가 없어요.")
+                    } else {
+                        t("No folders here match the filter.", "Burada süzgece uyan klasör yok.", "Kein Ordner hier passt zum Filter.", "Ninguna carpeta de aquí coincide con el filtro.", "여기에 필터와 맞는 폴더가 없어요.")
+                    };
+                    left = left.child(
                         div()
                             .py(px(4.0 * z))
                             .text_size(px(13.0 * z))
                             .text_color(p.text_secondary)
-                            .child(t("This folder has no subfolders.", "Bu klasörde alt klasör yok.", "Dieser Ordner hat keine Unterordner.", "Esta carpeta no tiene subcarpetas.", "이 폴더에는 하위 폴더가 없어요.")),
+                            .child(none),
                     );
                 } else {
-                    col = col.child(
+                    left = left.child(
                         div()
                             .id("rs-usage")
                             .flex_1()
                             .min_h(px(0.0))
                             .overflow_y_scroll()
-                            .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(16.0 * z)).children(rows)),
+                            .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(12.0 * z)).children(rows)),
                     );
                 }
+                // the folder list keeps the left side; the drive's biggest files and file types
+                // sit beside it so neither is squeezed by the window's height
+                let mut area = h_flex().flex_1().min_h(px(0.0)).w_full().items_stretch().gap(px(10.0 * z)).child(left);
+                if !u.biggest.is_empty() || !u.types.is_empty() {
+                    area = area.child(drive_panels(u, z, p, cx));
+                }
+                col = col.child(area);
                 col.into_any_element()
                 }
             },
         };
         top.child(body).into_any_element()
     }
+}
+
+/// A top folder counts as grown when it gained at least this much since the saved scan, so the
+/// churn of a log file does not light up every row.
+const GROW_MIN: u64 = 1_000_000;
+
+/// Bytes `name` gained since `last` was saved, when it was there then and grew by at least
+/// [`GROW_MIN`].
+fn growth_since(last: &usage::LastScan, name: &str, now: u64) -> Option<u64> {
+    if last.at == 0 {
+        return None;
+    }
+    let before = last.bytes_of(name)?;
+    let diff = now.saturating_sub(before);
+    (diff >= GROW_MIN).then_some(diff)
+}
+
+/// The drive at a glance, under the folder list: the largest files (a click shows one in
+/// Explorer) beside the file types taking the most room.
+fn drive_panels(u: &usage::Usage, z: f32, p: Palette, cx: &mut Context<Sweep>) -> AnyElement {
+    let mut files: Vec<AnyElement> = Vec::new();
+    for (i, (path, bytes)) in u.biggest.iter().enumerate() {
+        let target = path.clone();
+        let on = cx.listener(move |_this, _: &ClickEvent, _w, _cx| {
+            let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{target}")).spawn();
+        });
+        files.push(
+            h_flex()
+                .id(ElementId::Name(format!("rs-biggest-{i}").into()))
+                .w_full()
+                .items_center()
+                .gap(px(8.0 * z))
+                .px(px(8.0 * z))
+                .py(px(4.0 * z))
+                .rounded(px(6.0))
+                .bg(p.tile_bg)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover).shadow_xs())
+                .on_click(on)
+                .child(div().flex_1().min_w(px(0.0)).text_size(px(12.0 * z)).text_color(p.text).whitespace_nowrap().overflow_hidden().child(path.clone()))
+                .child(div().text_size(px(12.0 * z)).font_features(tnum()).text_color(p.text_secondary).whitespace_nowrap().child(human(*bytes)))
+                .into_any_element(),
+        );
+    }
+    let type_total: u64 = u.types.iter().map(|(_, b)| *b).max().unwrap_or(1).max(1);
+    let mut kinds: Vec<AnyElement> = Vec::new();
+    for (ext, bytes) in u.types.iter().take(30) {
+        let share = (*bytes as f32 / type_total as f32).clamp(0.0, 1.0);
+        let label = if ext == usage::NO_EXTENSION {
+            t("no extension", "uzantısız", "ohne Endung", "sin extensión", "확장자 없음").to_string()
+        } else {
+            ext.clone()
+        };
+        kinds.push(
+            v_flex()
+                .w_full()
+                .gap(px(3.0 * z))
+                .px(px(6.0 * z))
+                .py(px(4.0 * z))
+                .rounded(px(6.0))
+                .bg(p.tile_bg)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_baseline()
+                        .gap(px(6.0 * z))
+                        .child(div().flex_1().min_w(px(0.0)).text_size(px(12.0 * z)).font_weight(FontWeight::MEDIUM).text_color(p.text).whitespace_nowrap().overflow_hidden().child(label))
+                        .child(div().text_size(px(11.5 * z)).font_features(tnum()).text_color(p.text_secondary).whitespace_nowrap().child(human(*bytes))),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .h(px(3.0 * z))
+                        .rounded(px(2.0))
+                        .bg(Hsla { a: 0.08, ..p.text })
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(share))
+                                .rounded(px(2.0))
+                                .bg(linear_gradient(
+                                    90.,
+                                    linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                                    linear_color_stop(p.accent, 1.0),
+                                )),
+                        ),
+                )
+                .into_any_element(),
+        );
+    }
+    v_flex()
+        .w(relative(0.40))
+        .h_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .gap(px(8.0 * z))
+        .pr(px(3.0 * z))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_h(px(0.0))
+                .min_w(px(0.0))
+                .gap(px(4.0 * z))
+                .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(t(
+                    "Biggest files on the drive",
+                    "Sürücüdeki en büyük dosyalar",
+                    "Größte Dateien auf dem Laufwerk",
+                    "Archivos más grandes de la unidad",
+                    "드라이브에서 가장 큰 파일",
+                )))
+                .child(
+                    div()
+                        .id("rs-usage-biggest")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).children(files)),
+                ),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_h(px(0.0))
+                .min_w(px(0.0))
+                .gap(px(4.0 * z))
+                .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(t(
+                    "File types",
+                    "Dosya türleri",
+                    "Dateitypen",
+                    "Tipos de archivo",
+                    "파일 유형",
+                )))
+                .child(
+                    div()
+                        .id("rs-usage-types")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).children(kinds)),
+                ),
+        )
+        .into_any_element()
 }
 
 /// A slice-and-dice treemap of folders: each tile's area follows its bytes, two levels deep,

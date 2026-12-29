@@ -136,6 +136,8 @@ struct UsageView {
     /// Usage view options: rows sorted by name instead of size, and the treemap in place of the list.
     sort_alpha: bool,
     treemap: bool,
+    /// What was typed in the filter box: only folders whose name contains it are listed.
+    filter: String,
 }
 
 pub struct Sweep {
@@ -200,6 +202,8 @@ pub struct Sweep {
     /// The Usage page: the drive being walked or already walked, and the open folder.
     usage: Option<UsageView>,
     usage_id: u64,
+    /// Keyboard focus for the Usage folder filter box; typing lands there while it is focused.
+    usage_filter_focus: FocusHandle,
     /// Latest GitHub release tag when it is newer than this build.
     update_found: Option<String>,
     /// Where the last Usage CSV export went.
@@ -701,6 +705,7 @@ impl Sweep {
             drives: usage::fixed_drives(),
             usage: None,
             usage_id: 0,
+            usage_filter_focus: cx.focus_handle(),
             update_found: None,
             export_note: None,
             whats_new: None,
@@ -2457,7 +2462,7 @@ impl Render for Sweep {
                     .child(list)
                     .into_any_element()
             }
-            Page::Usage => fade_page(p, "rs-fade-usage", self.usage_page(z, cx)),
+            Page::Usage => fade_page(p, "rs-fade-usage", self.usage_page(z, cx, window)),
             Page::Large => fade_page(p, "rs-fade-large", self.large_page(z, cx)),
             Page::Memory => fade_page(p, "rs-fade-memory", self.memory_page(z)),
             Page::Startup => fade_page(p, "rs-fade-startup", self.startup_page(z, view.clone())),

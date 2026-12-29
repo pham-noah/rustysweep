@@ -366,6 +366,22 @@ pub fn usage_more(n: usize) -> String {
     }
 }
 
+/// `Last scan: +1.2 GB since 2026-12-29`, or with `None`, `Last scan: no change since 2026-12-29`.
+pub fn usage_since(delta: Option<&str>, date: &str) -> String {
+    match (lang(), delta) {
+        (Lang::En, Some(d)) => format!("Last scan: {d} since {date}"),
+        (Lang::En, None) => format!("Last scan: no change since {date}"),
+        (Lang::Tr, Some(d)) => format!("Son tarama: {date} tarihinden beri {d}"),
+        (Lang::Tr, None) => format!("Son tarama: {date} tarihinden beri değişiklik yok"),
+        (Lang::De, Some(d)) => format!("Letzter Scan: {d} seit {date}"),
+        (Lang::De, None) => format!("Letzter Scan: keine Änderung seit {date}"),
+        (Lang::Es, Some(d)) => format!("Último análisis: {d} desde el {date}"),
+        (Lang::Es, None) => format!("Último análisis: sin cambios desde el {date}"),
+        (Lang::Ko, Some(d)) => format!("지난 스캔: {date} 이후 {d}"),
+        (Lang::Ko, None) => format!("지난 스캔: {date} 이후 변동 없음"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,14 +496,20 @@ mod tests {
         assert_eq!(usage_here(1, 1), "1 folder, 1 file directly here");
         assert_eq!(usage_here(5, 2), "5 folders, 2 files directly here");
         assert_eq!(usage_more(1204), "and 1,204 more smaller folders");
+        assert_eq!(usage_since(Some("+1.2 GB"), "2026-12-29"), "Last scan: +1.2 GB since 2026-12-29");
+        assert_eq!(usage_since(None, "2026-12-29"), "Last scan: no change since 2026-12-29");
         for tag in ["tr", "de", "es", "ko"] {
             set_language(Some(tag));
-            for got in [usage_reading(12345, 67890), usage_here(5, 2), usage_more(1204)] {
+            for got in [usage_reading(12345, 67890), usage_here(5, 2), usage_more(1204), usage_since(Some("+1.2 GB"), "2026-12-29")] {
                 assert!(!got.is_empty());
-                assert!(!got.starts_with("Reading") && !got.starts_with("214 GB free") && !got.starts_with("5 folders") && !got.starts_with("and "), "{tag}: {got} is still English");
+                assert!(
+                    !got.starts_with("Reading") && !got.starts_with("214 GB free") && !got.starts_with("5 folders") && !got.starts_with("and ") && !got.starts_with("Last scan"),
+                    "{tag}: {got} is still English"
+                );
             }
             assert!(usage_reading(12345, 67890).contains("12") && usage_reading(12345, 67890).contains("67"), "{tag}: counts kept");
             assert!(usage_here(5, 2).contains('5') && usage_here(5, 2).contains('2'), "{tag}: counts kept in usage_here");
+            assert!(usage_since(Some("+1.2 GB"), "2026-12-29").contains("1.2 GB") && usage_since(Some("+1.2 GB"), "2026-12-29").contains("2026-12-29"), "{tag}: size and date kept");
         }
         set_language(None);
     }

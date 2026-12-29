@@ -115,7 +115,12 @@ the breadcrumb to go back. Everything comes from the one walk, so opening a fold
 Links are never followed, nothing on the page can be deleted, and a walk stops itself after ten
 minutes. While a drive is read the biggest folders show up live. The tree is saved per drive in
 `%LOCALAPPDATA%\rustysweep`; the next scan asks the NTFS change journal what changed since and only
-re-reads those folders, so a repeat scan takes seconds. `rustysweep --usage C:\` prints the same
+re-reads those folders, so a repeat scan takes seconds. Beside the list, **Biggest files on the
+drive** names the 200 largest files (click one to show it in Explorer) and **File types** ranks
+the extensions that take the most room; type in **Filter folders** to narrow the open folder to
+the names that match. A second scan also says how the drive changed since the saved one
+(`Last scan: +1.2 GB since 2026-12-29`) and marks the top folders that grew.
+`rustysweep --usage C:\` prints the same
 tree from a command line (`--depth N`, `--json`).
 
 ## Settings

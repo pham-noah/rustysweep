@@ -356,11 +356,14 @@ mod imp {
             kids.entry(r.parent).or_default().push(i);
         }
         let mut nodes: Vec<UsageNode> = Vec::with_capacity(recs.len().min(1 << 20));
-        nodes.push(UsageNode { parent: usize::MAX, frn: root_frn, name: root.to_string_lossy().to_string(), bytes: 0, own: 0, files: 0 });
+        nodes.push(UsageNode { parent: usize::MAX, frn: root_frn, name: root.to_string_lossy().to_string(), bytes: 0, own: 0, files: 0, own_types: Vec::new() });
         let mut queue: Vec<(u64, usize)> = vec![(root_frn, 0)];
         let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
         seen.insert(root_frn);
         let mut qi = 0usize;
+        // candidates for the largest files: (folder node, file name, bytes); trimmed as it grows
+        let mut big: Vec<(usize, String, u64)> = Vec::new();
+        let mut big_floor = 0u64;
         while qi < queue.len() {
             let (dir_frn, node) = queue[qi];
             qi += 1;
@@ -370,24 +373,59 @@ mod imp {
                 if r.is_dir {
                     if seen.insert(r.frn) {
                         let idx = nodes.len();
-                        nodes.push(UsageNode { parent: node, frn: r.frn, name: r.name.clone(), bytes: 0, own: 0, files: 0 });
+                        nodes.push(UsageNode { parent: node, frn: r.frn, name: r.name.clone(), bytes: 0, own: 0, files: 0, own_types: Vec::new() });
                         queue.push((r.frn, idx));
                     }
                 } else {
                     let n = &mut nodes[node];
                     n.own = n.own.saturating_add(r.size);
                     n.files += 1;
+                    crate::usage::add_type(&mut n.own_types, crate::usage::extension_of(&r.name), r.size);
+                    if r.size > big_floor {
+                        big.push((node, r.name.clone(), r.size));
+                        if big.len() >= 2 * crate::usage::BIGGEST_MAX {
+                            big.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+                            big.truncate(crate::usage::BIGGEST_MAX);
+                            big_floor = big.last().map(|e| e.2).unwrap_or(0);
+                        }
+                    }
                 }
             }
         }
         if nodes.len() < 2 {
             return None;
         }
+        let biggest: Vec<(String, u64, u64)> =
+            big.into_iter().map(|(node, name, size)| (path_of_file(&nodes, node, &name), size, nodes[node].frn)).collect();
         progress.folders.store(nodes.len() as u64, Ordering::Relaxed);
         progress.files.store(nodes.iter().map(|n| n.files).sum(), Ordering::Relaxed);
-        let usage = Usage::settle(nodes, true);
+        let mut usage = Usage::settle(nodes, true);
+        usage.attach_biggest(biggest);
         progress.bytes.store(usage.root().bytes, Ordering::Relaxed);
         Some(usage)
+    }
+
+    /// The full path of a file named `file` sitting in folder `node`: the root node carries the
+    /// drive root, every node below it its own name.
+    fn path_of_file(nodes: &[UsageNode], node: usize, file: &str) -> String {
+        let mut names: Vec<&str> = Vec::new();
+        let mut i = node;
+        while nodes[i].parent != usize::MAX {
+            names.push(nodes[i].name.as_str());
+            i = nodes[i].parent;
+        }
+        let mut path = String::from(nodes[i].name.as_str());
+        for n in names.iter().rev() {
+            if !path.ends_with('\\') {
+                path.push('\\');
+            }
+            path.push_str(n);
+        }
+        if !path.ends_with('\\') {
+            path.push('\\');
+        }
+        path.push_str(file);
+        path
     }
 }
 

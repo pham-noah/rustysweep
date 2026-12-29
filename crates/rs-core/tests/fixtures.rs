@@ -1093,3 +1093,61 @@ fn usage_reuses_the_saved_tree_and_lists_only_what_changed() {
     // preview while idle: root children in the shared nodes list are gone once settled
     assert!(progress.preview().is_empty());
 }
+
+#[test]
+fn usage_keeps_the_biggest_files_types_and_what_changed_since_last_scan() {
+    let f = Fixture::new("usage-biggest");
+    let tree = f.path("tree");
+    fs::create_dir_all(tree.join("sub")).unwrap();
+    // 260 files of 1..=260 bytes, alternating an upper-case and a lower-case extension
+    for i in 1..=260u64 {
+        let ext = if i % 2 == 0 { "dat" } else { "LOG" };
+        fs::write(tree.join("sub").join(format!("f{i:03}.{ext}")), vec![0u8; i as usize]).unwrap();
+    }
+    fs::write(tree.join("README"), vec![0u8; 3]).unwrap();
+    let progress = rs_core::usage::Progress::default();
+    let cancel = AtomicBool::new(false);
+    let cache = f.path("cache");
+    let u = rs_core::usage::usage(&tree, BUDGET, &progress, &cancel, Some(&cache));
+    assert!(u.complete);
+
+    // the largest 200 of the 260 are 260 down to 61 bytes, largest first
+    assert_eq!(u.biggest.len(), 200);
+    assert_eq!(u.biggest[0], (tree.join("sub").join("f260.dat").to_string_lossy().into_owned(), 260));
+    assert_eq!(u.biggest[199].1, 61);
+    assert!(u.biggest.windows(2).all(|w| w[0].1 >= w[1].1), "largest first");
+
+    // the extension breakdown adds up to the drive: LOG and dat by parity, README without one
+    let sum_odds: u64 = (1..=259u64).step_by(2).sum();
+    let sum_evens: u64 = (2..=260u64).step_by(2).sum();
+    let typ = |e: &str| u.types.iter().find(|(x, _)| x == e).map(|(_, b)| *b);
+    assert_eq!(typ("log"), Some(sum_odds));
+    assert_eq!(typ("dat"), Some(sum_evens));
+    assert_eq!(typ("(none)"), Some(3));
+    assert_eq!(u.types.iter().map(|(_, b)| *b).sum::<u64>(), u.root().bytes);
+    assert_eq!(u.root().bytes, sum_odds + sum_evens + 3);
+
+    // a second walk reuses the saved tree, keeps its types and biggest files, and compares
+    let again = rs_core::usage::usage(&tree, BUDGET, &progress, &cancel, Some(&cache));
+    let last = again.last.clone().expect("the second walk has the first to compare with");
+    assert_eq!(last.at, u.scanned_at, "the saved scan carries when it ran");
+    assert_eq!(last.total, u.root().bytes);
+    assert_eq!(again.root().bytes, u.root().bytes);
+    assert_eq!(last.bytes_of("sub"), Some(sum_odds + sum_evens));
+    assert_eq!(again.biggest.len(), 200, "the reused tree keeps its largest files");
+    assert_eq!(again.biggest[0], u.biggest[0]);
+    assert_eq!(again.types, u.types);
+
+    // add a big file: the next walk sees the growth in the total, the folder and the biggest list
+    let added = tree.join("sub").join("new.bin");
+    fs::write(&added, vec![0u8; 4000]).unwrap();
+    let third = rs_core::usage::usage(&tree, BUDGET, &progress, &cancel, Some(&cache));
+    let last = third.last.clone().expect("the third walk has the second to compare with");
+    assert_eq!(last.total, again.root().bytes);
+    assert_eq!(last.bytes_of("sub"), Some(sum_odds + sum_evens));
+    let grew = third.root().bytes - last.total;
+    assert!(grew >= 4000, "the new file shows as growth, got {grew}");
+    assert_eq!(third.biggest[0], (added.to_string_lossy().into_owned(), 4000));
+    assert_eq!(third.types.iter().find(|(e, _)| e == "bin").map(|(_, b)| *b), Some(4000));
+    assert_eq!(third.types.iter().map(|(_, b)| *b).sum::<u64>(), third.root().bytes);
+}

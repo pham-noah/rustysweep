@@ -19,6 +19,11 @@
 - Open the current folder in Explorer.
 - Export the current folder's children (`name,bytes`) to `Documents\rustysweep-usage-<drive>.csv`.
 - Admin fast scan (MFT) stays opt-in behind a UAC prompt with automatic fallback; ordinary walk is already the parallel bulk-listing walk.
+- File types: bytes per extension over the whole drive (lowercase, `no extension` for files without one), ranked largest first beside the biggest files.
+- Biggest files on the drive: the 200 largest files, each opening Explorer on the file.
+- Filter folders: type in the Usage header to narrow the open folder's rows to matching names.
+- Compare: each scan is checked against the saved one (`Last scan: +X since <date>`) and top folders that grew get an `Up` chip.
+- Saved Usage trees move to `RSUSE2`: file types, the largest files (with their folders) and the scan time are kept with the tree, so warm scans keep them and compare against the last one.
 
 ### Cleaner and settings
 - Progress bar while cleaning (freed bytes, files cleaned, cache name).
