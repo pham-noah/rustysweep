@@ -3,6 +3,7 @@
 
 pub mod clean;
 pub mod discover;
+pub mod large;
 pub mod log;
 pub mod mem;
 pub mod platform;
@@ -10,6 +11,7 @@ pub mod rules;
 pub mod safety;
 pub mod scan;
 pub mod cache;
+pub mod schedule;
 pub mod settings;
 pub mod startup;
 pub mod sweep;

@@ -1,5 +1,6 @@
 //! RustySweep, the disk cleaner add-on of rustyfiles: the window, and on the command line
-//! `--scan`, `--version` and `--uninstall` (which rustyfiles runs when the add-on is removed).
+//! `--scan`, `--clean`, `--version` and `--uninstall` (which rustyfiles runs when the add-on is
+//! removed).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -73,9 +74,17 @@ fn main() {
         let budget = budget_from(&args);
         std::process::exit(run_scan(json_out, budget));
     }
+    if args.iter().any(|a| a == "--clean") {
+        let json_out = args.iter().any(|a| a == "--json");
+        let budget = budget_from(&args);
+        std::process::exit(run_clean(json_out, budget));
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_help();
         return;
+    }
+    if let Some(what) = flag_value(&args, "--schedule") {
+        std::process::exit(run_schedule(&what));
     }
     // no command line action: the window. rustyfiles starts add-ons with `--theme <mode> --lang <code>`.
     app::run(flag_value(&args, "--theme"), flag_value(&args, "--lang"));
@@ -97,8 +106,13 @@ fn print_help() {
   rustysweep                   open the window
   rustysweep --scan [--json]   show what can be freed, without deleting anything
                                (--budget <seconds> caps the scan; the default is 30)
+  rustysweep --clean [--json]  free what --scan marks [x]: running programs and caches set
+                               to never clean stay untouched, and every delete goes to clean.log
+  rustysweep --schedule on     turn the weekly clean on (Sundays at noon); off turns it off
+                               and status prints whether it is on
   rustysweep --version         print the version
-  rustysweep --uninstall       remove RustySweep's settings and log (nothing else was changed)",
+  rustysweep --uninstall       remove RustySweep's settings, log and weekly task (nothing else
+                               was changed)",
         rs_core::VERSION
     );
 }
@@ -111,7 +125,9 @@ fn budget_from(args: &[String]) -> Duration {
 fn uninstall() {
     let env = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty());
     // Settings live in %APPDATA%\rustysweep and the log in %LOCALAPPDATA%\rustysweep. Those are the
-    // only places RustySweep writes besides the caches the user asked it to clean.
+    // only places RustySweep writes besides the caches the user asked it to clean and, when it was
+    // switched on, the weekly clean task.
+    let _ = rs_core::schedule::disable();
     if let Some(d) = env("APPDATA") {
         let _ = std::fs::remove_dir_all(d.join(rs_core::ID));
     }
@@ -150,6 +166,108 @@ fn run_scan(json_out: bool, budget: Duration) -> i32 {
         print_json(&report);
     } else {
         print_table(&report);
+    }
+    0
+}
+
+/// `--schedule on|off|status`: the same Task Scheduler weekly clean the window's switch uses.
+fn run_schedule(what: &str) -> i32 {
+    match what {
+        "on" => match std::env::current_exe().map_err(|_| "Could not find where RustySweep is installed.".to_string()).and_then(|exe| rs_core::schedule::enable(&exe)) {
+            Ok(()) => {
+                println!("The weekly clean is on: every Sunday at noon.");
+                0
+            }
+            Err(e) => {
+                eprintln!("rustysweep: {e}");
+                1
+            }
+        },
+        "off" => match rs_core::schedule::disable() {
+            Ok(()) => {
+                println!("The weekly clean is off.");
+                0
+            }
+            Err(e) => {
+                eprintln!("rustysweep: {e}");
+                1
+            }
+        },
+        "status" => {
+            if rs_core::schedule::installed() {
+                println!("The weekly clean is on.");
+            } else {
+                println!("The weekly clean is off.");
+            }
+            0
+        }
+        other => {
+            eprintln!("rustysweep: --schedule takes on, off or status, not {other}");
+            2
+        }
+    }
+}
+
+/// `--clean`: frees what `--scan` marks [x] (the rules' recommended caches), leaving running
+/// programs and caches set to never clean alone, and writes the same clean log the window does.
+fn run_clean(json_out: bool, budget: Duration) -> i32 {
+    let roots = Roots::from_env();
+    let table = match rules::embedded(&roots) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("rustysweep: {e}");
+            return 2;
+        }
+    };
+    let settings = rs_core::settings::Settings::load(&settings_path(&roots));
+    let report = rs_core::sweep::sweep(&roots, &table, budget, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
+    let ticked: std::collections::HashSet<String> = report.found.iter().filter(|f| f.item.checked).map(|f| f.item.id.clone()).collect();
+    let founds = rs_core::settings::cleanable(&report.found, &ticked, &settings);
+    let log_path = roots.local_app_data.join(rs_core::ID).join("clean.log");
+    let mut file_log = rs_core::log::Log::open(&log_path).ok();
+    let mut freed = 0u64;
+    let mut removed_files = 0u64;
+    let mut removed_dirs = 0u64;
+    let mut skipped = 0usize;
+    let mut refused: Vec<String> = Vec::new();
+    let mut items = Vec::new();
+    for f in &founds {
+        let out = rs_core::clean::clean(f, &roots, &RealProbe, file_log.as_mut());
+        freed += out.freed;
+        removed_files += out.removed_files;
+        removed_dirs += out.removed_dirs;
+        skipped += out.skipped.len();
+        if let Some(r) = &out.refused {
+            refused.push(r.clone());
+        }
+        items.push(json!({
+            "id": f.item.id,
+            "title": f.item.title,
+            "freed": out.freed,
+            "removed_files": out.removed_files,
+            "removed_dirs": out.removed_dirs,
+            "skipped": out.skipped.len(),
+            "refused": out.refused,
+        }));
+        if !json_out {
+            println!("  {:<36} {:>10}  {:>8} files freed", f.item.title, human(out.freed), out.removed_files);
+        }
+    }
+    if json_out {
+        let doc = json!({
+            "version": rs_core::VERSION,
+            "freed": freed,
+            "removed_files": removed_files,
+            "removed_dirs": removed_dirs,
+            "skipped": skipped,
+            "refused": refused,
+            "items": items,
+        });
+        println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
+    } else if founds.is_empty() {
+        println!("Nothing to clean.");
+    } else {
+        println!("\nFreed {} in {} files.", human(freed), removed_files);
     }
     0
 }

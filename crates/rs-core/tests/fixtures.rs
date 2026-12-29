@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rs_core::clean;
 use rs_core::discover::{self, Item};
+use rs_core::large;
 use rs_core::log::Log;
 use rs_core::rules;
 use rs_core::scan::{self, NeverOpen, OpenProbe};
@@ -948,4 +949,29 @@ fn a_repeat_sweep_reuses_the_discovered_items_and_walks_the_tree_when_the_journa
     let other = sweep(&[]);
     assert!(!other.discovery_cached, "items found for one rule table are not reused for another");
     assert!(other.found.iter().all(|x| !x.item.id.starts_with("rule:")), "the empty table leaves no rule items");
+}
+
+#[test]
+fn the_large_file_view_lists_only_big_files_largest_first_and_within_the_limit() {
+    let f = Fixture::new("large");
+    f.put("Profile/Videos/movie.bin", &[1u8; 500]);
+    f.put("Profile/Documents/notes.txt", &[2u8; 120]);
+    f.put("Profile/Downloads/installer.exe", &[3u8; 300]);
+    f.put("Profile/AppData/deep/cache.bin", &[4u8; 400]);
+    let roots = f.roots();
+    let report = large::large_files(&roots, 200, Duration::from_secs(30), 2);
+    assert!(!report.partial);
+    assert_eq!(report.files.len(), 2, "the limit caps the rows");
+    assert_eq!(report.files[0].bytes, 500, "largest first");
+    assert_eq!(report.files[0].path.file_name().unwrap(), "movie.bin");
+    assert_eq!(report.files[1].bytes, 400);
+    assert_eq!(report.files[1].path.file_name().unwrap(), "cache.bin");
+    assert!(report.folders >= 4, "the walk counted the folders it opened: {}", report.folders);
+
+    let all = large::large_files(&roots, 200, Duration::from_secs(30), 10);
+    assert_eq!(all.files.len(), 3, "notes.txt is under the minimum and stays out");
+    assert!(all.files.iter().all(|l| l.bytes >= 200));
+
+    let capped = large::large_files(&roots, 200, Duration::from_millis(0), 10);
+    assert!(capped.files.is_empty() || capped.partial, "a spent budget either stops or says it stopped early");
 }

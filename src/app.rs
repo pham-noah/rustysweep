@@ -16,7 +16,7 @@ use gpui_kit::*;
 use rs_core::log::Receipt;
 use rs_core::scan::{self, RealProbe};
 use rs_core::settings::{self, Settings};
-use rs_core::{Group, Roots, clean, mem, rules, startup};
+use rs_core::{Group, Roots, clean, large, mem, rules, schedule, startup};
 
 use crate::glass::{self, Glass, Poll};
 use crate::i18n::{self, t};
@@ -81,10 +81,12 @@ struct Row {
     ids: Vec<String>,
 }
 
-/// Which page the window shows: the disk cleaner, what memory is doing, or what starts at sign-in.
+/// Which page the window shows: the disk cleaner, the big files in the user's folder, what
+/// memory is doing, or what starts at sign-in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Disk,
+    Large,
     Memory,
     Startup,
 }
@@ -136,6 +138,12 @@ pub struct Sweep {
     /// What starts at sign-in, read when the Startup page opens and after every switch.
     startup: Option<Vec<startup::Entry>>,
     startup_error: Option<String>,
+    /// Whether the weekly clean is registered in Task Scheduler.
+    scheduled: bool,
+    schedule_error: Option<String>,
+    /// The Large files page: what the read-only walk of the user's folder found.
+    large: Option<large::Report>,
+    large_busy: bool,
 }
 
 pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
@@ -436,6 +444,10 @@ impl Sweep {
             mem_polling: false,
             startup: None,
             startup_error: None,
+            scheduled: schedule::installed(),
+            schedule_error: None,
+            large: None,
+            large_busy: false,
         };
         this.begin_scan(cx);
         // look.json is followed while the window is open; the file is small and this costs nothing
@@ -587,6 +599,75 @@ impl Sweep {
             }
         })
         .detach();
+    }
+
+    /// Opens the Large files page and walks the user's folder for the biggest files.
+    fn open_large(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Large {
+            return;
+        }
+        self.page = Page::Large;
+        cx.notify();
+        if self.large.is_none() && !self.large_busy {
+            self.scan_large(cx);
+        }
+    }
+
+    /// Walks the user's folder for the biggest files, off the window thread.
+    fn scan_large(&mut self, cx: &mut Context<Self>) {
+        if self.large_busy {
+            return;
+        }
+        self.large_busy = true;
+        self.large = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move {
+                    let roots = Roots::from_env();
+                    large::large_files(&roots, large::MIN_BYTES, large::BUDGET, large::MAX_ROWS)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.large = Some(report);
+                this.large_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Switches the weekly clean in Task Scheduler on or off, then reads back what is registered.
+    fn toggle_schedule(&mut self, cx: &mut Context<Self>) {
+        self.schedule_error = None;
+        if self.scheduled {
+            if let Err(e) = schedule::disable() {
+                self.schedule_error = Some(e);
+            }
+        } else {
+            match std::env::current_exe() {
+                Ok(exe) => {
+                    if let Err(e) = schedule::enable(&exe) {
+                        self.schedule_error = Some(e);
+                    }
+                }
+                Err(_) => {
+                    self.schedule_error = Some(
+                        t(
+                            "Could not find where RustySweep is installed.",
+                            "RustySweep'in nereye kurulu olduğu bulunamadı.",
+                            "RustySweep wurde nicht gefunden.",
+                            "No se encontró dónde está instalado RustySweep.",
+                            "RustySweep이 어디에 설치됐는지 찾지 못했어요.",
+                        )
+                        .to_string(),
+                    )
+                }
+            }
+        }
+        self.scheduled = schedule::installed();
+        cx.notify();
     }
 
     fn open_startup(&mut self, cx: &mut Context<Self>) {
@@ -981,6 +1062,43 @@ impl Sweep {
         if self.glass_shown { Hsla { a: look::glass_bar_wash(self.look.surface), ..self.p.card_bg } } else { self.p.window_bg }
     }
 
+    /// The weekly clean switch at the foot of the Disk card.
+    fn schedule_row(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        let label = if self.scheduled {
+            t("Stop the weekly clean", "Haftalık temizliği durdur", "Wöchentliche Bereinigung beenden", "Detener la limpieza semanal", "매주 정리 끄기")
+        } else {
+            t("Clean every Sunday", "Her pazar temizle", "Jeden Sonntag bereinigen", "Limpiar todos los domingos", "매주 일요일 정리")
+        };
+        let note = if self.scheduled {
+            t(
+                "Windows runs RustySweep every Sunday at noon.",
+                "Windows her pazar öğlen RustySweep'i çalıştırır.",
+                "Windows startet RustySweep jeden Sonntag um 12 Uhr.",
+                "Windows ejecuta RustySweep todos los domingos al mediodía.",
+                "Windows가 매주 일요일 정오에 RustySweep을 실행해요.",
+            )
+        } else {
+            t(
+                "Let Windows clean the recommended caches every Sunday at noon.",
+                "Windows her pazar öğlen önerilen önbellekleri temizlesin.",
+                "Windows soll jeden Sonntag um 12 Uhr die empfohlenen Caches bereinigen.",
+                "Deja que Windows limpie las cachés recomendadas cada domingo al mediodía.",
+                "매주 일요일 정오에 Windows가 추천 캐시를 정리하게 해요.",
+            )
+        };
+        let on_schedule = cx.listener(|this, _: &ClickEvent, _w, cx| this.toggle_schedule(cx));
+        let mut row = h_flex()
+            .items_center()
+            .gap(px(6.0 * z))
+            .child(button("rs-schedule", label, Btn::Ghost, None, true, z, p, on_schedule))
+            .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(note));
+        if let Some(err) = &self.schedule_error {
+            row = row.child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(err.clone()));
+        }
+        row.into_any_element()
+    }
+
     /// The card at the top: the number, the one button, and the sentence that answers "will it
     /// touch my stuff?".
     fn hero(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1110,6 +1228,7 @@ impl Sweep {
                         on_scan,
                     )),
                 )
+                .child(self.schedule_row(z, cx))
                 .into_any_element();
         }
 
@@ -1311,6 +1430,7 @@ impl Sweep {
                     .child(receipt_line(r)),
             );
         }
+        body = body.child(self.schedule_row(z, cx));
         body.into_any_element()
     }
 
@@ -1414,6 +1534,7 @@ impl Sweep {
             cx.notify();
         });
         let on_memory = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_memory(cx));
+        let on_large = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_large(cx));
         let on_startup = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_startup(cx));
         let tab = |id: &'static str, label: &'static str, active: bool, click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| -> AnyElement {
             let base = div()
@@ -1442,6 +1563,7 @@ impl Sweep {
             .border_1()
             .border_color(p.border)
             .child(tab("rs-page-disk", t("Disk", "Disk", "Datenträger", "Disco", "디스크"), self.page == Page::Disk, Box::new(on_disk)))
+            .child(tab("rs-page-large", t("Large files", "Büyük dosyalar", "Große Dateien", "Archivos grandes", "큰 파일"), self.page == Page::Large, Box::new(on_large)))
             .child(tab("rs-page-memory", t("Memory", "Bellek", "Arbeitsspeicher", "Memoria", "메모리"), self.page == Page::Memory, Box::new(on_memory)))
             .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)));
         h_flex().w_full().items_center().child(seg).child(div().flex_1()).into_any_element()
@@ -1632,6 +1754,182 @@ impl Sweep {
             .child(Self::list_fade(p));
 
         v_flex().flex_1().min_h(px(0.0)).gap(px(10.0)).child(top).child(list_card).into_any_element()
+    }
+
+    /// The Large files page: the biggest files in the user's own folder, read-only.
+    fn large_page(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        let on_again = cx.listener(|this, _: &ClickEvent, _w, cx| this.scan_large(cx));
+        let top = v_flex()
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .px(px(18.0 * z))
+            .py(px(14.0 * z))
+            .gap(px(6.0 * z))
+            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(10.0 * z))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0 * z))
+                            .child(
+                                div()
+                                    .text_size(px(20.0 * z))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(t("Large files", "Büyük dosyalar", "Große Dateien", "Archivos grandes", "큰 파일")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0 * z))
+                                    .text_color(p.text_secondary)
+                                    .child(t(
+                                        "Over 50 MB in your folder, largest first. Nothing here is deleted.",
+                                        "Klasöründe 50 MB üzeri dosyalar, en büyükten başlayarak. Burada hiçbir şey silinmez.",
+                                        "Über 50 MB in deinem Ordner, größte zuerst. Hier wird nichts gelöscht.",
+                                        "Más de 50 MB en tu carpeta, los más grandes primero. Aquí no se borra nada.",
+                                        "내 폴더에서 50MB 넘는 파일을 큰 순서로 보여줘요. 여기서는 아무것도 삭제하지 않아요.",
+                                    )),
+                            ),
+                    )
+                    .child(button(
+                        "rs-large-again",
+                        t("Scan again", "Yeniden tara", "Erneut scannen", "Analizar de nuevo", "다시 스캔"),
+                        Btn::Quiet,
+                        Some(ICON_REFRESH),
+                        !self.large_busy,
+                        z,
+                        p,
+                        on_again,
+                    )),
+            );
+        let card = |child: AnyElement| {
+            v_flex()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .rounded(px(12.0))
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(p.border)
+                .child(child)
+                .into_any_element()
+        };
+        let body: AnyElement = match &self.large {
+            None => card(
+                v_flex()
+                    .px(px(18.0 * z))
+                    .py(px(14.0 * z))
+                    .child(
+                        div()
+                            .text_size(px(13.0 * z))
+                            .text_color(p.text_secondary)
+                            .child(t("Looking for large files…", "Büyük dosyalar aranıyor…", "Große Dateien werden gesucht…", "Buscando archivos grandes…", "큰 파일을 찾고 있어요…")),
+                    )
+                    .into_any_element(),
+            ),
+            Some(r) if r.files.is_empty() => {
+                let msg = if r.partial {
+                    t(
+                        "The scan stopped early, so some folders weren't checked.",
+                        "Tarama erken durdu; bazı klasörlere bakılmadı.",
+                        "Der Scan hat zu früh gestoppt, manche Ordner wurden nicht geprüft.",
+                        "El análisis se detuvo antes de tiempo, así que no se revisaron algunas carpetas.",
+                        "스캔이 일찍 멈춰서 일부 폴더는 확인하지 못했어요.",
+                    )
+                } else {
+                    t(
+                        "No files over 50 MB in your folder.",
+                        "Klasöründe 50 MB üzeri dosya yok.",
+                        "Keine Dateien über 50 MB in deinem Ordner.",
+                        "No hay archivos de más de 50 MB en tu carpeta.",
+                        "내 폴더에 50MB 넘는 파일이 없어요.",
+                    )
+                };
+                card(
+                    v_flex()
+                        .px(px(18.0 * z))
+                        .py(px(14.0 * z))
+                        .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg))
+                        .into_any_element(),
+                )
+            }
+            Some(r) => {
+                let mut rows: Vec<AnyElement> = Vec::new();
+                for lf in &r.files {
+                    let name = lf.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    let folder = lf.path.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                    rows.push(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(10.0 * z))
+                            .px(px(10.0 * z))
+                            .py(px(6.0 * z))
+                            .min_h(px(38.0 * z))
+                            .rounded(px(8.0))
+                            .bg(p.tile_bg)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .gap(px(1.0))
+                                    .child(div().text_size(px(13.0 * z)).text_color(p.text).whitespace_nowrap().overflow_hidden().child(name))
+                                    .child(div().text_size(px(11.0 * z)).text_color(p.text_tertiary).whitespace_nowrap().overflow_hidden().child(folder)),
+                            )
+                            .child(div().text_size(px(12.5 * z)).text_color(p.text_secondary).child(human(lf.bytes)))
+                            .into_any_element(),
+                    );
+                }
+                let mut list = v_flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(
+                        div()
+                            .px(px(14.0 * z))
+                            .pt(px(12.0 * z))
+                            .pb(px(2.0 * z))
+                            .text_size(px(11.5 * z))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text_secondary)
+                            .child(t("Biggest files", "En büyük dosyalar", "Größte Dateien", "Archivos más grandes", "가장 큰 파일")),
+                    );
+                if r.partial {
+                    list = list.child(
+                        div()
+                            .px(px(14.0 * z))
+                            .pb(px(4.0 * z))
+                            .text_size(px(11.0 * z))
+                            .text_color(p.text_tertiary)
+                            .child(t(
+                                "The scan stopped early, so some folders weren't checked.",
+                                "Tarama erken durdu; bazı klasörlere bakılmadı.",
+                                "Der Scan hat zu früh gestoppt, manche Ordner wurden nicht geprüft.",
+                                "El análisis se detuvo antes de tiempo, así que no se revisaron algunas carpetas.",
+                                "스캔이 일찍 멈춰서 일부 폴더는 확인하지 못했어요.",
+                            )),
+                    );
+                }
+                card(
+                    list.child(
+                        div().id("rs-large").flex_1().min_h(px(0.0)).overflow_y_scroll().child(
+                            v_flex().w_full().gap(px(6.0)).px(px(10.0)).pt(px(8.0)).pb(px(20.0)).children(rows),
+                        ),
+                    )
+                    .into_any_element(),
+                )
+            }
+        };
+        v_flex().flex_1().min_h(px(0.0)).gap(px(10.0)).child(top).child(body).into_any_element()
     }
 
     /// The Startup page: what Windows starts at sign-in, with a switch for your own entries that
@@ -2090,6 +2388,7 @@ impl Render for Sweep {
                     .child(list)
                     .into_any_element()
             }
+            Page::Large => self.large_page(z, cx),
             Page::Memory => self.memory_page(z),
             Page::Startup => self.startup_page(z, view.clone()),
         };

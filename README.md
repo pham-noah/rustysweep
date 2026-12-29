@@ -97,9 +97,23 @@ use Task Manager and the entry is exactly as it was. Entries that start for ever
 under `HKEY_LOCAL_MACHINE` and need an administrator, so they are listed with a lock and no
 switch; the rest are switched as you, with no elevation.
 
+## Large files and the weekly clean
+
+**Large files** is the fourth page. It lists the files over 50 MB in your own folder, largest
+first, with the folder each one is in. Nothing on that page can be deleted; it answers where the
+space went when no cache explains it. The walk stops after 20 seconds and says so if it did not
+reach the end.
+
+The Disk page has a **Clean every Sunday** switch at the foot of the card. Turning it on
+registers one task in Windows Task Scheduler that runs `rustysweep --clean` every Sunday at noon
+as you, with no administrator rights; turning it off removes the task, and `--uninstall` removes
+it too. `rustysweep --schedule on` or `off` does the same from a command line, and `status` says
+which way it is set.
+
 ## Screenshots
 
-The window in rustyfiles' dark look and its light look (accent `#5CA9E3`), on its three pages:
+The window in rustyfiles' dark look and its light look (accent `#5CA9E3`), on the Disk, Memory and
+Startup pages:
 
 | Dark | Light |
 |---|---|
@@ -154,8 +168,9 @@ RustySweep is listed in rustyfiles' add-on store (Settings › Add-ons): one cli
 click removes it. Installed that way it is `rustysweep.exe` with its settings in
 `%APPDATA%\rustysweep` and its clean log and `ui.log` in `%LOCALAPPDATA%\rustysweep`;
 `--uninstall` removes both folders. It adds nothing to startup, asks for no administrator rights
-and sends nothing over the network; besides its own folders and the caches you asked it to clean,
-the only thing it writes is the on/off stamp you set on a startup entry yourself.
+and sends nothing over the network; besides its own folders, the caches you asked it to clean, the
+on/off stamps you set on a startup entry yourself and, when you turn the weekly clean on, one
+Task Scheduler task, it leaves nothing behind.
 
 The window follows rustyfiles' look: `look.json` (two folders above the program, or `RUSTYFILES_LOOK`)
 is read at start and watched while the window is open, so a theme, accent, colour, font, text size,
@@ -173,7 +188,10 @@ cargo run
 
 The window opens and scans straight away; nothing is deleted until you press **Free up space** and
 confirm. `rustysweep.exe --scan` is the read-only command line view: it prints what it would clean,
-grouped, with sizes. A release zip is built by the repository's own workflow from a `vX.Y.Z` tag.
+grouped, with sizes. `rustysweep.exe --clean` does the same clean without the window: it frees
+what `--scan` marks as checked, leaves running programs and caches set to never clean alone,
+writes the same clean log and prints what it did as `--json` or a short table. A release zip is
+built by the repository's own workflow from a `vX.Y.Z` tag.
 
 ## Licence
 
