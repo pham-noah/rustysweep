@@ -35,16 +35,10 @@ impl Log {
         if let Some(p) = path.parent() {
             fs::create_dir_all(p)?;
         }
+        // a log written before the receipt existed is added up once, before this clean appends
+        // anything, so the new clean's own notes are not counted in the base
+        migrate_receipt(path);
         if fs::metadata(path).map(|m| m.len() >= MAX_LOG_BYTES).unwrap_or(false) {
-            // the first roll after an upgrade: keep the totals the log already held in a receipt
-            let rp = receipt_path(path);
-            if !rp.exists()
-                && let Ok(text) = fs::read_to_string(path)
-                && let Some(r) = receipt(&text)
-                && let Ok(json) = serde_json::to_string_pretty(&r)
-            {
-                let _ = fs::write(&rp, format!("{json}\n"));
-            }
             let roll = rolled(path);
             let _ = fs::remove_file(&roll);
             // a roll that cannot happen (a lock on the file) leaves the log whole, never blocks the clean
@@ -79,35 +73,56 @@ pub struct Receipt {
     pub last: String,
 }
 
-/// Reads the running receipt that sits beside `log_path`. A log from before receipts were kept
-/// in their own file is added up from its notes once, so an upgrade loses no total.
-pub fn load_receipt(log_path: &Path) -> Option<Receipt> {
-    if let Ok(text) = fs::read_to_string(receipt_path(log_path))
-        && let Ok(r) = serde_json::from_str::<Receipt>(&text)
-    {
-        return Some(r);
-    }
-    fs::read_to_string(log_path).ok().and_then(|t| receipt(&t))
+/// The receipt from its own file beside `log_path`, without falling back to the log.
+fn receipt_file(log_path: &Path) -> Option<Receipt> {
+    let text = fs::read_to_string(receipt_path(log_path)).ok()?;
+    serde_json::from_str::<Receipt>(&text).ok()
 }
 
-/// Adds one finished clean to the running receipt beside `log_path` and saves it. The file is
-/// written through a temp file beside it, the way settings are, so a crash cannot halve it.
-pub fn add_receipt(log_path: &Path, freed: u64, at: &str) -> Receipt {
-    let mut r = load_receipt(log_path).unwrap_or(Receipt { freed: 0, last: String::new() });
-    r.freed = r.freed.saturating_add(freed);
-    if !at.is_empty() {
-        r.last = at.to_string();
-    }
+/// Writes `r` as the receipt beside `log_path`, through a temp file beside it, the way settings
+/// are written, so a crash cannot halve it.
+fn write_receipt(log_path: &Path, r: &Receipt) {
     let path = receipt_path(log_path);
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    if let Ok(text) = serde_json::to_string_pretty(&r) {
+    if let Ok(text) = serde_json::to_string_pretty(r) {
         let tmp = path.with_extension("receipt.tmp");
         if fs::write(&tmp, format!("{text}\n")).is_ok() {
             let _ = fs::rename(&tmp, &path);
         }
     }
+}
+
+/// Moves the totals a log written before receipts existed into a receipt file, once, before a
+/// new clean appends its own notes to that log.
+fn migrate_receipt(log_path: &Path) {
+    if receipt_path(log_path).exists() {
+        return;
+    }
+    if let Ok(text) = fs::read_to_string(log_path)
+        && let Some(r) = receipt(&text)
+    {
+        write_receipt(log_path, &r);
+    }
+}
+
+/// Reads the running receipt that sits beside `log_path`. With no receipt file yet, a log from
+/// before receipts were kept is added up from its notes so the window can still show a total.
+pub fn load_receipt(log_path: &Path) -> Option<Receipt> {
+    receipt_file(log_path).or_else(|| fs::read_to_string(log_path).ok().and_then(|t| receipt(&t)))
+}
+
+/// Adds one finished clean to the running receipt beside `log_path` and saves it. This reads the
+/// receipt file only: `Log::open` has already moved any older log's totals into it before the
+/// new clean's notes were written, so the clean being added is never already in the base.
+pub fn add_receipt(log_path: &Path, freed: u64, at: &str) -> Receipt {
+    let mut r = receipt_file(log_path).unwrap_or(Receipt { freed: 0, last: String::new() });
+    r.freed = r.freed.saturating_add(freed);
+    if !at.is_empty() {
+        r.last = at.to_string();
+    }
+    write_receipt(log_path, &r);
     r
 }
 

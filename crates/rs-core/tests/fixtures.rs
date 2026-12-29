@@ -1006,3 +1006,15 @@ fn the_clean_log_rolls_over_and_the_receipt_survives_the_roll() {
     let again = rs_core::log::load_receipt(&path).unwrap();
     assert_eq!(again, r);
 }
+
+#[test]
+fn a_clean_is_not_counted_twice_in_the_receipt() {
+    let f = Fixture::new("log-receipt-once");
+    let path = f.path("logs/clean.log");
+    let mut log = Log::open(&path).unwrap();
+    log.note("Brave: freed 1234 bytes in 2 files, removed 0 folders, skipped 0");
+    drop(log);
+    let r = rs_core::log::add_receipt(&path, 1234, "2026-12-29T12:00:00Z");
+    assert_eq!(r.freed, 1234, "the clean's own note in the log is not added a second time");
+    assert_eq!(rs_core::log::load_receipt(&path).map(|r| r.freed), Some(1234));
+}
