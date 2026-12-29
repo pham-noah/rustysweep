@@ -112,7 +112,7 @@ fn settings_path(roots: &Roots) -> std::path::PathBuf {
 
 fn print_help() {
     println!(
-        "RustySweep {} - the disk cleaner add-on of rustyfiles
+        "RustySweep {} - a disk cleaner for Windows
 
   rustysweep                   open the window
   rustysweep --scan [--json]   show what can be freed, without deleting anything
@@ -251,7 +251,11 @@ fn run_scan(json_out: bool, budget: Duration) -> i32 {
 /// `--schedule on|off|status`: the same Task Scheduler weekly clean the window's switch uses.
 fn run_schedule(what: &str) -> i32 {
     match what {
-        "on" => match std::env::current_exe().map_err(|_| "Could not find where RustySweep is installed.".to_string()).and_then(|exe| rs_core::schedule::enable(&exe)) {
+        "on" => match std::env::current_exe().map_err(|_| "Could not find where RustySweep is installed.".to_string()).and_then(|exe| {
+            let path = std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(rs_core::ID).join("settings.json");
+            let s = rs_core::settings::Settings::load(&path);
+            rs_core::schedule::enable_at(&exe, s.schedule_day.unwrap_or(7).clamp(1, 7), s.schedule_hour.unwrap_or(12).min(23))
+        }) {
             Ok(()) => {
                 println!("The weekly clean is on: every Sunday at noon.");
                 0

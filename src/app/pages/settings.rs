@@ -93,7 +93,7 @@ impl Sweep {
                             .rounded_full()
                             .border_2()
                             .border_color(if selected { p.accent } else { Hsla { a: 0.0, ..p.border } })
-                            .when(selected && p.fx, |d| {
+                            .when(selected && p.glow, |d| {
                                 d.shadow(vec![
                                     BoxShadow::new(px(0.), px(0.), Hsla { a: 0.55, ..swatch_color }).blur_radius(px(10.0 * z)),
                                 ])
@@ -161,7 +161,7 @@ impl Sweep {
                         .border_1()
                         .border_color(if selected { Hsla { a: 0.72, ..p.accent } } else { p.border })
                         .bg(if selected { Hsla { a: if p.dark { 0.18 } else { 0.12 }, ..p.accent } } else { p.tile_bg })
-                        .when(selected && p.fx, |d| {
+                        .when(selected && p.glow, |d| {
                             d.shadow(vec![BoxShadow::new(px(0.), px(1.0), Hsla { a: 0.30, ..p.accent }).blur_radius(px(9.0 * z))])
                         })
                         .hover(|s| s.border_color(Hsla { a: 0.55, ..p.accent }))
@@ -176,10 +176,17 @@ impl Sweep {
         }
         card = card.child(div().w_full().h(px(1.0)).bg(p.border));
 
-        // visual effects: the one switch for machines short on memory
-        let fx_on = !self.settings.reduced;
+        // animations and effects: Full, Balanced (motion, no shadows) or Off
+        let anim_cur = self.settings.anim.clone().unwrap_or_else(|| if self.settings.reduced { "off".into() } else { "full".into() });
+        let fx_on = anim_cur != "off";
         let on_fx = cx.listener(|this, _: &ClickEvent, _w, cx| {
-            this.settings.reduced = !this.settings.reduced;
+            let next = match this.settings.anim.as_deref().unwrap_or(if this.settings.reduced { "off" } else { "full" }) {
+                "full" => "balanced",
+                "balanced" => "off",
+                _ => "full",
+            };
+            this.settings.anim = Some(next.to_string());
+            this.settings.reduced = next == "off";
             this.settings_changed(cx);
         });
         let fx_track = h_flex()
@@ -200,7 +207,7 @@ impl Sweep {
             })
             .border_1()
             .border_color(if fx_on { Hsla { a: 0.55, ..p.accent } } else { p.border })
-            .when(fx_on && p.fx, |d| {
+            .when(fx_on && p.glow, |d| {
                 d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.40, ..p.accent }).blur_radius(px(8.0 * z))])
             })
             .on_click(on_fx);
@@ -219,10 +226,10 @@ impl Sweep {
         } else {
             fx_knob.left(px((if fx_on { 24.0 } else { 4.0 }) * z)).into_any_element()
         };
-        let fx_state = if fx_on {
-            t("On", "Açık", "Ein", "Activado", "켜짐")
-        } else {
-            t("Off", "Kapalı", "Aus", "Desactivado", "꺼짐")
+        let fx_state = match anim_cur.as_str() {
+            "off" => t("Off", "Kapalı", "Aus", "Desactivado", "꺼짐"),
+            "balanced" => t("Balanced", "Dengeli", "Ausgewogen", "Equilibrado", "균형"),
+            _ => t("Full", "Tam", "Voll", "Completo", "전체"),
         };
         card = card
             .child(
@@ -242,7 +249,7 @@ impl Sweep {
                                     .child(t("Visual effects", "Görsel efektler", "Visuelle Effekte", "Efectos visuales", "시각 효과")),
                             )
                             .child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(t(
-                                "Glows, shadows and motion. Turn off on PCs short on memory.",
+                                "Full: glows, shadows and motion. Balanced: motion only. Off: plain, for machines short on memory.",
                                 "Parlamalar, gölgeler ve hareket. Belleği düşük PC'lerde kapat.",
                                 "Glühen, Schatten und Bewegung. Auf PCs mit wenig Speicher ausschalten.",
                                 "Brillos, sombras y movimiento. Desactívalo en PCs con poca memoria.",
@@ -278,7 +285,7 @@ impl Sweep {
             })
             .border_1()
             .border_color(if admin { Hsla { a: 0.55, ..p.accent } } else { p.border })
-            .when(admin && p.fx, |d| {
+            .when(admin && p.glow, |d| {
                 d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.40, ..p.accent }).blur_radius(px(8.0 * z))])
             })
             .on_click(on_toggle);
@@ -343,7 +350,7 @@ impl Sweep {
         {
             let cur = self.settings.language.clone();
             let choices: [(&str, Option<&str>, &str); 6] = [
-                ("auto", None, t("From rustyfiles", "rustyfiles'tan", "Von rustyfiles", "De rustyfiles", "rustyfiles에서")),
+                ("auto", None, t("Automatic", "Otomatik", "Automatisch", "Automático", "자동")),
                 ("en", Some("en"), "English"),
                 ("tr", Some("tr"), "Türkçe"),
                 ("de", Some("de"), "Deutsch"),
@@ -452,6 +459,9 @@ impl Sweep {
                 set_autostart(false);
                 this.settings_changed(cx);
             });
+            if let Some(tag) = &self.update_found {
+                card = card.child(div().text_size(px(11.5 * z)).text_color(p.accent).child(format!("{} {tag}", t("Update available:", "Güncelleme var:", "Update verfügbar:", "Actualización disponible:", "업데이트 가능:"))));
+            }
             card = card
                 .child(div().text_size(px(10.5 * z)).text_color(p.text_tertiary).child(t("Data", "Veriler", "Daten", "Datos", "데이터")))
                 .child(
@@ -459,7 +469,34 @@ impl Sweep {
                         .child(div().flex_1().text_size(px(11.5 * z)).text_color(p.text_secondary).child(excluded_txt))
                         .child(button("rs-clear-excl", t("Clear never-clean list", "Listeyi temizle", "Liste leeren", "Vaciar lista", "목록 비우기"), Btn::Quiet, None, excluded > 0, z, p, clear_excl))
                         .child(button("rs-clear-hist", t("Clear history", "Geçmişi temizle", "Verlauf leeren", "Borrar historial", "기록 지우기"), Btn::Quiet, None, true, z, p, clear_hist))
-                        .child(button("rs-reset", t("Reset to defaults", "Varsayılana dön", "Auf Standard", "Restablecer", "기본값으로"), Btn::Quiet, None, true, z, p, reset)),
+                        .child(button("rs-reset", t("Reset to defaults", "Varsayılana dön", "Auf Standard", "Restablecer", "기본값으로"), Btn::Quiet, None, true, z, p, reset))
+                        .child({
+                            let (d, _h) = schedule_time(&self.settings);
+                            let day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+                            let next_day = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                this.settings.schedule_day = Some(if d >= 7 { 1 } else { d + 1 });
+                                this.reschedule(cx);
+                            });
+                            button("rs-sched-day", day_names[usize::from(d - 1)], Btn::Quiet, None, true, z, p, next_day)
+                        })
+                        .child({
+                            let (_, h) = schedule_time(&self.settings);
+                            let next_hour = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                this.settings.schedule_hour = Some((h + 1) % 24);
+                                this.reschedule(cx);
+                            });
+                            button("rs-sched-hour", format!("{h:02}:00"), Btn::Quiet, None, true, z, p, next_hour)
+                        })
+                        .child({
+                            let on = self.settings.update_check;
+                            let hit = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.settings.update_check = !this.settings.update_check;
+                                this.settings_changed(cx);
+                                this.check_updates(cx);
+                            });
+                            let label = if on { t("Update check: on", "Güncelleme denetimi: açık", "Update-Suche: an", "Buscar actualizaciones: sí", "업데이트 확인: 켜짐") } else { t("Update check: off", "Güncelleme denetimi: kapalı", "Update-Suche: aus", "Buscar actualizaciones: no", "업데이트 확인: 꺼짐") };
+                            button("rs-update-toggle", label, Btn::Quiet, None, true, z, p, hit)
+                        }),
                 );
         }
 

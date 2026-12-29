@@ -6,7 +6,7 @@
   <b>A disk cleaner for Windows that only frees what comes back by itself.</b><br>
   Browser, Electron and WebView2 caches, shader caches, temp files and package caches, found by the way
   programs lay their folders out, never history, cookies, passwords or your own files.<br>
-  An add-on for <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a>, written in Rust.<br>
+  A standalone Windows app written in Rust, also listed in the rustyfiles add-on store.<br>
   Beside the cleaner it has a Usage page with the size of every folder on each fixed drive, a
   Memory page that shows what is using RAM and which program keeps asking for more, and a Startup
   page that switches sign-in programs the way Task Manager does.
@@ -41,7 +41,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshot-dark.png" alt="RustySweep over HyperGlass in rustyfiles' dark look" width="100%">
+  <img src="assets/screenshot-dark.png" alt="RustySweep over HyperGlass in the dark look" width="100%">
 </p>
 
 <p align="center">
@@ -120,9 +120,9 @@ tree from a command line (`--depth N`, `--json`).
 
 ## Settings
 
-**Settings** has an accent colour (seven choices; Default follows rustyfiles' look), a **Look**
-row (Dark, Light or HyperGlass; rustyfiles' look picks the starting one the first time you run the
-add-on, then the setting owns it), a **Visual effects** switch (glows, shadows and motion
+**Settings** has an accent colour (seven choices; Default uses the accent of the look it starts
+with), a **Look** row (Dark, Light or HyperGlass; the starting one is picked for you the first
+time, then the setting owns it), a **Visual effects** switch (glows, shadows and motion
 on or off, for machines short on memory), and an administrator fast scan for Usage. With the fast scan on, Usage asks Windows for administrator
 permission and reads the drive's file table directly, listing a whole drive in seconds instead
 of minutes; the fast scan only reads names and sizes, changes nothing and deletes nothing, and
@@ -144,7 +144,7 @@ which way it is set.
 
 ## Screenshots
 
-The window in rustyfiles' dark look and its light look (accent `#5CA9E3`), on the Disk, Usage,
+The window in the dark look and the light look (accent `#5CA9E3`), on the Disk, Usage,
 Memory, Startup and Settings pages:
 
 | Dark | Light |

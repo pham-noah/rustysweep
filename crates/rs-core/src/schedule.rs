@@ -9,16 +9,19 @@ use std::process::Command;
 pub const TASK: &str = "RustySweep";
 
 /// The arguments that register the weekly clean of `exe`.
-pub fn create_args(task: &str, exe: &Path) -> Vec<String> {
+pub fn create_args(task: &str, exe: &Path, day: u8, hour: u8) -> Vec<String> {
+    let days = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+    let day = days[usize::from(day.clamp(1, 7) - 1)];
+    let hour = hour.min(23);
     vec![
         "/Create".into(),
         "/F".into(),
         "/SC".into(),
         "WEEKLY".into(),
         "/D".into(),
-        "SUN".into(),
+        day.into(),
         "/ST".into(),
-        "12:00".into(),
+        format!("{hour:02}:00"),
         "/TN".into(),
         task.into(),
         "/TR".into(),
@@ -46,7 +49,12 @@ pub fn installed() -> bool {
 
 /// Registers the weekly task for `exe` as the current user. No password and no administrator.
 pub fn enable(exe: &Path) -> Result<(), String> {
-    match run(&create_args(TASK, exe)) {
+    enable_at(exe, 7, 12)
+}
+
+/// Registers the weekly task at the given day (1 Mon .. 7 Sun) and hour (0..23).
+pub fn enable_at(exe: &Path, day: u8, hour: u8) -> Result<(), String> {
+    match run(&create_args(TASK, exe, day, hour)) {
         Some(s) if s.success() => Ok(()),
         Some(s) => Err(refusal("add the weekly clean", &s)),
         None => Err("Windows Task Scheduler could not be started.".into()),
@@ -67,10 +75,15 @@ pub fn disable() -> Result<(), String> {
 /// add-on version in its own folder, so an update leaves the task naming the old copy. Does
 /// nothing when no task is registered. `true` when the task was rewritten.
 pub fn refresh(exe: &Path) -> Result<bool, String> {
+    refresh_at(exe, 7, 12)
+}
+
+/// Re-points the task at `exe` and the chosen day and hour.
+pub fn refresh_at(exe: &Path, day: u8, hour: u8) -> Result<bool, String> {
     if !installed() {
         return Ok(false);
     }
-    enable(exe)?;
+    enable_at(exe, day, hour)?;
     Ok(true)
 }
 
@@ -92,7 +105,7 @@ mod tests {
 
     #[test]
     fn the_task_runs_the_exe_with_the_clean_flag_every_sunday() {
-        let args = create_args(TASK, Path::new(r"C:\Users\Noah\AppData\Local\Programs\RustySweep\rustysweep.exe"));
+        let args = create_args(TASK, Path::new(r"C:\Users\Noah\AppData\Local\Programs\RustySweep\rustysweep.exe"), 7, 12);
         assert!(args.contains(&"/Create".to_string()));
         assert!(args.windows(2).any(|w| w == ["/SC", "WEEKLY"]), "{args:?}");
         assert!(args.windows(2).any(|w| w == ["/D", "SUN"]), "{args:?}");

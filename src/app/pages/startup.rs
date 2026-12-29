@@ -121,7 +121,7 @@ impl Sweep {
                     .size(px(16.0 * z))
                     .rounded_full()
                     .bg(if kn_on { p.accent_text } else { p.text_secondary })
-                    .when(kn_on && p.fx, |d| {
+                    .when(kn_on && p.glow, |d| {
                         d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), hsla(0., 0., 0., 0.30)).blur_radius(px(3.0 * z))])
                     });
                 let knob: AnyElement = if p.fx {
@@ -157,7 +157,7 @@ impl Sweep {
                         })
                         .border_1()
                         .border_color(if e.enabled { Hsla { a: 0.55, ..p.accent } } else { p.border_strong })
-                        .when(e.enabled && p.fx, |d| {
+                        .when(e.enabled && p.glow, |d| {
                             d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.38, ..p.accent }).blur_radius(px(7.0 * z))])
                         })
                         .hover(|s| s.opacity(0.92))

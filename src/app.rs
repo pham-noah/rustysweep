@@ -179,6 +179,8 @@ pub struct Sweep {
     /// The Usage page: the drive being walked or already walked, and the open folder.
     usage: Option<UsageView>,
     usage_id: u64,
+    /// Latest GitHub release tag when it is newer than this build.
+    update_found: Option<String>,
 }
 
 pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
@@ -279,6 +281,12 @@ pub fn set_autostart(on: bool) {
     }
     #[cfg(not(windows))]
     let _ = on;
+}
+
+
+/// Chosen day (1 Mon .. 7 Sun) and hour for the weekly clean, defaults Sunday noon.
+pub fn schedule_time(s: &rs_core::settings::Settings) -> (u8, u8) {
+    (s.schedule_day.unwrap_or(7).clamp(1, 7), s.schedule_hour.unwrap_or(12).min(23))
 }
 
 fn sync_kit_theme(cx: &mut App, p: &Palette) {
@@ -450,7 +458,7 @@ fn button(
                 .border_color(Hsla { l: 1.0, a: 0.35, ..p.accent })
                 .text_color(p.accent_text)
                 .font_weight(FontWeight::SEMIBOLD)
-                .when(p.fx, |d| {
+                .when(p.glow, |d| {
                     d.shadow(vec![
                         BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., 0.20)),
                         BoxShadow::new(px(0.), px(4.0 * z), Hsla { a: if p.dark { 0.40 } else { 0.30 }, ..p.accent })
@@ -467,7 +475,7 @@ fn button(
                 .bg(p.hover)
                 .border_color(p.border_strong)
                 .text_color(p.text)
-                .when(p.fx, |d| d.shadow(vec![BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., if p.dark { 0.28 } else { 0.08 }))]))
+                .when(p.glow, |d| d.shadow(vec![BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., if p.dark { 0.28 } else { 0.08 }))]))
                 .hover(|s| s.bg(p.pressed))
                 .active(|s| s.opacity(0.85)),
         ),
@@ -520,7 +528,7 @@ fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
 /// The card ground: card_bg with a wash of the accent at the top that fades out over the top
 /// half. It is painted into the background itself, so it fits any card height on any tab.
 fn card_bg(p: Palette) -> Background {
-    if !p.fx {
+    if !p.glow {
         return p.card_bg.into();
     }
     let t = if p.dark { 0.15 } else { 0.065 };
@@ -532,7 +540,7 @@ fn card_bg(p: Palette) -> Background {
 /// faint wash of the accent. HyperGlass still draws its own rim on top; this just gives every
 /// surface weight. Light looks take a lighter hand.
 fn card_shadow(p: Palette, glow: bool, z: f32) -> Vec<BoxShadow> {
-    if !p.fx {
+    if !p.glow {
         return Vec::new();
     }
     let dark = p.dark;
@@ -668,8 +676,12 @@ impl Sweep {
             drives: usage::fixed_drives(),
             usage: None,
             usage_id: 0,
+            update_found: None,
         };
         this.begin_scan(cx);
+        if this.settings.update_check {
+            this.check_updates(cx);
+        }
         // look.json is followed while the window is open; the file is small and this costs nothing
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -686,12 +698,13 @@ impl Sweep {
         // before the update still names the old copy: point it at this one, off the window thread
         if this.scheduled {
             let exe = std::env::current_exe().ok();
+            let (sd, sh) = schedule_time(&this.settings);
             cx.spawn(async move |this, cx| {
                 let Some(exe) = exe else { return };
                 let (result, now) = cx
                     .background_executor()
                     .spawn(async move {
-                        let result = schedule::refresh(&exe);
+                        let result = schedule::refresh_at(&exe, sd, sh);
                         (result, schedule::installed())
                     })
                     .await;
@@ -891,7 +904,8 @@ impl Sweep {
         } else {
             match std::env::current_exe() {
                 Ok(exe) => {
-                    if let Err(e) = schedule::enable(&exe) {
+                    let (sd, sh) = schedule_time(&self.settings);
+                    if let Err(e) = schedule::enable_at(&exe, sd, sh) {
                         self.schedule_error = Some(e);
                     }
                 }
@@ -1111,7 +1125,9 @@ impl Sweep {
             base = base.with_accent(hex);
         }
         let mut out = if glass_shown { base.over_glass(self.look.surface) } else { base };
-        out.fx = !self.settings.reduced;
+        let anim = self.settings.anim.as_deref().unwrap_or(if self.settings.reduced { "off" } else { "full" });
+        out.fx = anim != "off";
+        out.glow = anim == "full";
         out
     }
 
@@ -1405,7 +1421,7 @@ impl Sweep {
             })
             .border_1()
             .border_color(if on { Hsla { a: 0.55, ..p.accent } } else { p.border_strong })
-            .when(on && p.fx, |d| {
+            .when(on && p.glow, |d| {
                 d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.45, ..p.accent }).blur_radius(px(8.0 * z))])
             })
             .hover(|s| s.border_color(Hsla { a: 0.6, ..p.accent }))
@@ -1931,7 +1947,7 @@ impl Sweep {
             if active {
                 base.bg(Hsla { a: if p.dark { 0.17 } else { 0.13 }, ..p.accent })
                     .border_color(Hsla { a: if p.dark { 0.32 } else { 0.28 }, ..p.accent })
-                    .when(p.fx, |d| {
+                    .when(p.glow, |d| {
                         d.shadow(vec![
                             BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.08 })),
                             BoxShadow::new(px(0.), px(2.0), Hsla { a: if p.dark { 0.22 } else { 0.14 }, ..p.accent }).blur_radius(px(8.0)),
@@ -2154,7 +2170,7 @@ impl Sweep {
                     .bg(p.tile_bg)
                     .hover(move |s| {
                         let s = s.bg(p.hover);
-                        if p.fx { s.shadow_xs() } else { s }
+                        if p.glow { s.shadow_xs() } else { s }
                     });
                 if self.advanced {
                     let id = r.ids.first().cloned().unwrap_or_default();
@@ -2247,7 +2263,7 @@ impl Sweep {
                         .border_1()
                         .border_color(if excl_now { Hsla { a: 0.45, ..p.accent } } else { Hsla { a: 0.0, ..p.border } })
                         .bg(if excl_now { Hsla { a: 0.14, ..p.accent } } else { Hsla { a: 0.0, ..p.hover } })
-                        .when(excl_now && p.fx, |d| {
+                        .when(excl_now && p.glow, |d| {
                             d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.35, ..p.accent }).blur_radius(px(8.0 * z))])
                         })
                         .cursor_pointer()
@@ -2323,6 +2339,53 @@ impl Sweep {
     }
 }
 
+
+impl Sweep {
+    /// Rewrites the weekly task at the chosen day and hour when it is on.
+    pub(in crate::app) fn reschedule(&mut self, cx: &mut Context<Self>) {
+        let _ = self.settings.save(&self.settings_path);
+        if self.scheduled
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let (d, h) = schedule_time(&self.settings);
+            if let Err(e) = schedule::enable_at(&exe, d, h) {
+                self.schedule_error = Some(e);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks GitHub for the latest release tag, only when the switch is on, and never blocks the UI.
+    pub(in crate::app) fn check_updates(&mut self, cx: &mut Context<Self>) {
+        self.update_found = None;
+        if !self.settings.update_check {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let out = cx
+                .background_executor()
+                .spawn(async move {
+                    std::process::Command::new("curl.exe")
+                        .args(["-s", "--max-time", "8", "https://api.github.com/repos/pham-noah/rustysweep/releases/latest"])
+                        .output()
+                        .ok()
+                        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+                        .and_then(|v| v.get("tag_name").and_then(|t| t.as_str()).map(str::to_string))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(tag) = out
+                    && tag.trim_start_matches('v') != rs_core::VERSION
+                {
+                    this.update_found = Some(tag);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
 impl Render for Sweep {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(self.look.text_px));
@@ -2369,7 +2432,7 @@ impl Render for Sweep {
         // the rim light runs for whatever is busy: a scan, a clean, a Usage walk, a large-file walk
         let usage_busy = self.usage.as_ref().is_some_and(|u| u.scanning);
         let busy = self.scanning || self.cleaning || usage_busy || self.large_busy;
-        let frame: Option<AnyElement> = (busy && p.fx).then(|| Self::scan_frame(p));
+        let frame: Option<AnyElement> = (busy && p.glow).then(|| Self::scan_frame(p));
         div()
             .relative()
             .size_full()

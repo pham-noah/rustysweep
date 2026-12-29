@@ -30,6 +30,14 @@ pub struct Settings {
     pub autostart: bool,
     /// Show a summary box when the weekly clean finishes.
     pub notify: bool,
+    /// Animations: None/full, balanced (motion, no shadows) or off.
+    pub anim: Option<String>,
+    /// Day of the weekly clean: 1 Monday .. 7 Sunday (None = 7).
+    pub schedule_day: Option<u8>,
+    /// Hour of the weekly clean, 0..23 (None = 12).
+    pub schedule_hour: Option<u8>,
+    /// Check GitHub for a newer release when the window opens.
+    pub update_check: bool,
 }
 
 impl Settings {

@@ -560,7 +560,7 @@ fn drive_tile(
         .bg(if selected { Hsla { a: 0.13, ..p.accent } } else { p.tile_bg })
         .border_1()
         .border_color(if selected { Hsla { a: 0.62, ..p.accent } } else { p.border })
-        .when(selected && p.fx, |d| {
+        .when(selected && p.glow, |d| {
             d.shadow(vec![
                 BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., 0.25)),
                 BoxShadow::new(px(0.), px(3.0 * z), Hsla { a: 0.32, ..p.accent }).blur_radius(px(14.0 * z)),
