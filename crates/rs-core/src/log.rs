@@ -1,12 +1,14 @@
 //! The append-only record of what a clean deleted.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Log {
-    file: File,
+    /// Buffered: one deleted file is one line, and a clean of a big cache writes tens of
+    /// thousands of them. The buffer flushes on drop (or when full).
+    file: BufWriter<File>,
     path: PathBuf,
 }
 
@@ -16,8 +18,13 @@ impl Log {
         if let Some(p) = path.parent() {
             fs::create_dir_all(p)?;
         }
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let file = BufWriter::new(OpenOptions::new().create(true).append(true).open(path)?);
         Ok(Log { file, path: path.to_path_buf() })
+    }
+
+    /// Writes out everything still buffered; a clean calls it when it is done.
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
     }
 
     pub fn path(&self) -> &Path {
