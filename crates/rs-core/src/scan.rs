@@ -308,7 +308,7 @@ pub fn scan_gated(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>,
                 let quiet = rec.volumes == volumes[i]
                     && rec.numbers.len() == it.dirs.len()
                     && !rec.frns.is_empty()
-                    && !rec.frns.iter().any(|f| *f == 0)
+                    && !rec.frns.contains(&0)
                     && !g.touched(&rec.frns);
                 // the folders there today must be the very folders the walk counted: a folder
                 // replaced by another at the same path has a different FRN, and changes in the
@@ -655,12 +655,16 @@ pub(crate) fn dir_frn(_dir: &Path) -> Option<u64> {
     None
 }
 
+/// One folder's entries as a walker reads them: the entry's name and whether it is a folder.
+#[cfg(windows)]
+pub(crate) type Kids = Vec<(String, bool)>;
+
 /// Lists a folder by path the way discovery reads the tree: every entry as its name and whether
 /// it is a folder, links and dot entries left out. With `with_frn` the folder's own file
 /// reference number is asked for in the same open. `None` when the folder cannot be opened.
 /// Windows only; discovery elsewhere keeps to `std::fs::read_dir`.
 #[cfg(windows)]
-pub(crate) fn list_kids(dir: &Path, with_frn: bool) -> Option<(Option<u64>, Vec<(String, bool)>)> {
+pub(crate) fn list_kids(dir: &Path, with_frn: bool) -> Option<(Option<u64>, Kids)> {
     let h = DirHandle(open_path(dir)?);
     let id = if with_frn { handle_frn(h.0) } else { None };
     let mut entries = Vec::new();
@@ -998,9 +1002,7 @@ fn verbatim(path: &Path) -> Vec<u16> {
     // so a path built from a `/`-separated root has to be normalised first.
     let s = path.to_string_lossy().replace('/', "\\");
     let absolute = s.starts_with(r"\\") || (s.len() >= 2 && s.as_bytes()[1] == b':');
-    let full = if !absolute {
-        s
-    } else if s.starts_with(r"\\?\") {
+    let full = if !absolute || s.starts_with(r"\\?\") {
         s
     } else if let Some(rest) = s.strip_prefix(r"\\") {
         format!(r"\\?\UNC\{rest}")

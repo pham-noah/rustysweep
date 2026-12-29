@@ -362,7 +362,7 @@ mod tests {
         let mut r = vec![0u8; len];
         r[0..4].copy_from_slice(&(len as u32).to_le_bytes());
         r[4..6].copy_from_slice(&2u16.to_le_bytes());
-        r[8..16].copy_from_slice(&0x1400_0000_0530_2aau64.to_le_bytes());
+        r[8..16].copy_from_slice(&0x0140_0000_0053_02aau64.to_le_bytes());
         r[16..24].copy_from_slice(&parent.to_le_bytes());
         r[24..32].copy_from_slice(&(54_609_838_080i64).to_le_bytes());
         r[40..44].copy_from_slice(&reason.to_le_bytes());
@@ -416,11 +416,11 @@ mod tests {
 
     #[test]
     fn the_unprivileged_read_asks_for_every_reason_both_record_versions_and_no_waiting() {
-        let b = read_input(54_650_324_784, 0x1da8_4086_714a_d26);
+        let b = read_input(54_650_324_784, 0x01da_8408_6714_ad26);
         assert_eq!(i64::from_le_bytes(b[0..8].try_into().unwrap()), 54_650_324_784);
         assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()), u32::MAX);
         assert_eq!(&b[12..32], &[0u8; 20]);
-        assert_eq!(u64::from_le_bytes(b[32..40].try_into().unwrap()), 0x1da8_4086_714a_d26);
+        assert_eq!(u64::from_le_bytes(b[32..40].try_into().unwrap()), 0x01da_8408_6714_ad26);
         assert_eq!(u16::from_le_bytes(b[40..42].try_into().unwrap()), 2);
         assert_eq!(u16::from_le_bytes(b[42..44].try_into().unwrap()), 3);
     }

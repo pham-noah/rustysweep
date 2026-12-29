@@ -32,7 +32,7 @@ impl Settings {
             fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        let mut text = serde_json::to_string_pretty(self).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let mut text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         text.push('\n');
         fs::write(&tmp, text)?;
         fs::rename(&tmp, path)

@@ -101,7 +101,7 @@ impl Watch {
         // forget programs that have ended so a long-open page does not keep them forever
         let live: HashSet<(u32, String)> = sample.iter().map(|p| (p.pid, p.name.clone())).collect();
         self.seen.retain(|k, _| live.contains(k));
-        grown.sort_by(|a, b| (b.to - b.from).cmp(&(a.to - a.from)));
+        grown.sort_by_key(|g| std::cmp::Reverse(g.to - g.from));
         grown
     }
 }

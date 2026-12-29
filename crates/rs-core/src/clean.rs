@@ -113,7 +113,7 @@ pub fn clean_with(found: &Found, roots: &Roots, probe: &dyn OpenProbe, mut log: 
     }
     step(&out);
 
-    if let Some(l) = log.as_deref_mut() {
+    if let Some(l) = log {
         l.note(&format!(
             "{}: freed {} bytes in {} files, removed {} folders, skipped {}",
             found.item.title,
