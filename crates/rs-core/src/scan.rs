@@ -522,7 +522,7 @@ pub(crate) fn big_files(dirs: &[PathBuf], min_bytes: u64, budget: Duration, limi
         }
     });
     let mut files = shared.files.into_inner().unwrap_or_else(|e| e.into_inner());
-    files.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    files.sort_by_key(|f| std::cmp::Reverse(f.bytes));
     files.truncate(limit);
     BigReport { files, partial: shared.partial.load(Ordering::Acquire), folders: shared.folders.load(Ordering::Acquire) }
 }
