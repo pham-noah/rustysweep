@@ -462,6 +462,29 @@ impl Sweep {
         .detach();
         // coming back to the window after closing a browser is the moment to look again
         cx.observe_window_activation(window, |this, _window, cx| this.rescan_if_something_closed(cx)).detach();
+        // an add-on update unpacks each version in its own folder, so a weekly clean left on
+        // before the update still names the old copy: point it at this one, off the window thread
+        if this.scheduled {
+            let exe = std::env::current_exe().ok();
+            cx.spawn(async move |this, cx| {
+                let Some(exe) = exe else { return };
+                let (result, now) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let result = schedule::refresh(&exe);
+                        (result, schedule::installed())
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.scheduled = now;
+                    if let Err(e) = result {
+                        this.schedule_error = Some(e);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         this
     }
 
