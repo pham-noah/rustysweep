@@ -483,7 +483,7 @@ impl Sweep {
                     let roots = Roots::from_env();
                     let table = rules::embedded(&roots)?;
                     let report = rs_core::sweep::sweep(&roots, &table, SCAN_BUDGET, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
-                    let receipt = std::fs::read_to_string(&log).ok().and_then(|t| rs_core::log::receipt(&t));
+                    let receipt = rs_core::log::load_receipt(&log);
                     Ok::<(scan::Report, f32, Option<Receipt>), String>((report, started.elapsed().as_secs_f32(), receipt))
                 })
                 .await;
@@ -742,7 +742,7 @@ impl Sweep {
         cx.notify();
         self.poll_clean(cx);
         cx.spawn(async move |this, cx| {
-            let summary = cx
+            let (summary, receipt) = cx
                 .background_executor()
                 .spawn(async move {
                     let roots = Roots::from_env();
@@ -771,11 +771,14 @@ impl Sweep {
                         s.skipped += out.skipped.len();
                     }
                     s.free_now = free_now().map(|(_, free)| free);
-                    s
+                    drop(file_log);
+                    let receipt = rs_core::log::add_receipt(&log, s.freed, &rs_core::log::timestamp());
+                    (s, receipt)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.cleaning = false;
+                this.receipt = Some(receipt);
                 this.outcome = Some(summary);
                 this.checked.clear();
                 this.begin_scan(cx);

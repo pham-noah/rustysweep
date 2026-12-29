@@ -5,16 +5,50 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
+/// Past this the next clean rolls `clean.log` to `clean.1.log` and starts a fresh one, so the
+/// log a scan reads for the running total stays small however many cleaners run.
+pub const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
+
 pub struct Log {
     file: File,
     path: PathBuf,
 }
 
+/// Where `path` is rolled to when it grows past `MAX_LOG_BYTES`.
+pub fn rolled(path: &Path) -> PathBuf {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "clean".into());
+    path.with_file_name(format!("{stem}.1.log"))
+}
+
+/// The file the running receipt lives in, beside the log: it outlives the log rolling over.
+fn receipt_path(log_path: &Path) -> PathBuf {
+    log_path.with_file_name("clean.receipt")
+}
+
 impl Log {
-    /// Opens (or makes) the log at `path`, appending to what is there.
+    /// Opens (or makes) the log at `path`, appending to what is there. A log past `MAX_LOG_BYTES`
+    /// is rolled to `clean.1.log` first (the older roll is replaced), so the file never grows
+    /// without bound.
     pub fn open(path: &Path) -> std::io::Result<Log> {
         if let Some(p) = path.parent() {
             fs::create_dir_all(p)?;
+        }
+        if fs::metadata(path).map(|m| m.len() >= MAX_LOG_BYTES).unwrap_or(false) {
+            // the first roll after an upgrade: keep the totals the log already held in a receipt
+            let rp = receipt_path(path);
+            if !rp.exists()
+                && let Ok(text) = fs::read_to_string(path)
+                && let Some(r) = receipt(&text)
+                && let Ok(json) = serde_json::to_string_pretty(&r)
+            {
+                let _ = fs::write(&rp, format!("{json}\n"));
+            }
+            let roll = rolled(path);
+            let _ = fs::remove_file(&roll);
+            // a roll that cannot happen (a lock on the file) leaves the log whole, never blocks the clean
+            let _ = fs::rename(path, &roll);
         }
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Log { file, path: path.to_path_buf() })
@@ -38,11 +72,43 @@ impl Log {
 }
 
 /// What the clean log adds up to: every byte `clean()` has logged as freed, and when it last did.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
     pub freed: u64,
     /// The timestamp of the last clean, as the log wrote it (`2026-12-27T14:03:11Z`).
     pub last: String,
+}
+
+/// Reads the running receipt that sits beside `log_path`. A log from before receipts were kept
+/// in their own file is added up from its notes once, so an upgrade loses no total.
+pub fn load_receipt(log_path: &Path) -> Option<Receipt> {
+    if let Ok(text) = fs::read_to_string(receipt_path(log_path))
+        && let Ok(r) = serde_json::from_str::<Receipt>(&text)
+    {
+        return Some(r);
+    }
+    fs::read_to_string(log_path).ok().and_then(|t| receipt(&t))
+}
+
+/// Adds one finished clean to the running receipt beside `log_path` and saves it. The file is
+/// written through a temp file beside it, the way settings are, so a crash cannot halve it.
+pub fn add_receipt(log_path: &Path, freed: u64, at: &str) -> Receipt {
+    let mut r = load_receipt(log_path).unwrap_or(Receipt { freed: 0, last: String::new() });
+    r.freed = r.freed.saturating_add(freed);
+    if !at.is_empty() {
+        r.last = at.to_string();
+    }
+    let path = receipt_path(log_path);
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&r) {
+        let tmp = path.with_extension("receipt.tmp");
+        if fs::write(&tmp, format!("{text}\n")).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+    r
 }
 
 /// Reads the `freed N bytes` note lines `clean()` writes; deleted lines and other notes are

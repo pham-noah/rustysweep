@@ -269,6 +269,8 @@ fn run_clean(json_out: bool, budget: Duration) -> i32 {
     } else {
         println!("\nFreed {} in {} files.", human(freed), removed_files);
     }
+    drop(file_log);
+    rs_core::log::add_receipt(&log_path, freed, &rs_core::log::timestamp());
     0
 }
 
