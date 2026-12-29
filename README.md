@@ -107,7 +107,19 @@ walk early and says so. It then lists the folders largest first with their size,
 the folder above (`Users 250 GB 64%`), and a bar; click a folder to open it and click a name in
 the breadcrumb to go back. Everything comes from the one walk, so opening a folder is instant.
 Links are never followed, nothing on the page can be deleted, and a walk stops itself after ten
-minutes. `rustysweep --usage C:\` prints the same tree from a command line (`--depth N`, `--json`).
+minutes. While a drive is read the biggest folders show up live. The tree is saved per drive in
+`%LOCALAPPDATA%\rustysweep`; the next scan asks the NTFS change journal what changed since and only
+re-reads those folders, so a repeat scan takes seconds. `rustysweep --usage C:\` prints the same
+tree from a command line (`--depth N`, `--json`).
+
+## Settings
+
+**Settings** has an accent colour (seven choices; Default follows rustyfiles' look) and an
+administrator fast scan for Usage. With the fast scan on, Usage asks Windows for administrator
+permission and reads the drive's file table directly, listing a whole drive in seconds instead
+of minutes; the fast scan only reads names and sizes, changes nothing and deletes nothing, and
+if the permission prompt is declined the normal scan runs. It is off by default, and the normal
+scan never asks for administrator rights. Choices live in `%APPDATA%\rustysweep\settings.json`.
 
 ## Large files and the weekly clean
 
