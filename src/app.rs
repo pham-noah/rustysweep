@@ -107,6 +107,24 @@ enum Page {
 /// The Usage page's state: the drive being looked at, the walk running or finished, and which
 /// folder of the tree is open. `id` keeps an older (stopped or replaced) walk from writing into
 /// a newer one.
+/// The update log for a version, cut from the bundled CHANGELOG.md: the `## <version>` section,
+/// or the `## Unreleased` one while the version is still unreleased.
+pub fn release_notes(version: &str) -> String {
+    let text = include_str!("../CHANGELOG.md");
+    let wanted = [format!("## {version}"), "## Unreleased".to_string()];
+    for head in &wanted {
+        if let Some(start) = text.find(head.as_str()) {
+            let body = &text[start + head.len()..];
+            let end = body.find("\n## ").unwrap_or(body.len());
+            let section = body[..end].trim();
+            if !section.is_empty() {
+                return section.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 struct UsageView {
     id: u64,
     drive: usage::Drive,
@@ -186,6 +204,8 @@ pub struct Sweep {
     update_found: Option<String>,
     /// Where the last Usage CSV export went.
     export_note: Option<String>,
+    /// The update log shown once after the app is updated, or from Settings.
+    whats_new: Option<String>,
 }
 
 pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
@@ -683,7 +703,18 @@ impl Sweep {
             usage_id: 0,
             update_found: None,
             export_note: None,
+            whats_new: None,
         };
+        let prev = this.settings.last_version.clone();
+        if let Some(prev) = prev
+            && prev != rs_core::VERSION
+        {
+            this.whats_new = Some(release_notes(rs_core::VERSION));
+        }
+        if this.settings.last_version.as_deref() != Some(rs_core::VERSION) {
+            this.settings.last_version = Some(rs_core::VERSION.to_string());
+            let _ = this.settings.save(&this.settings_path);
+        }
         this.begin_scan(cx);
         if this.settings.update_check {
             this.check_updates(cx);
@@ -2474,6 +2505,35 @@ impl Render for Sweep {
                     .child(content),
             ),
             )
+            .children(self.whats_new.as_ref().map(|notes| {
+                let text = notes.replace("### ", "").replace("- ", "• ");
+                let close = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                    this.whats_new = None;
+                    cx.notify();
+                });
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(hsla(0.0, 0.0, 0.02, 0.62))
+                    .child(
+                        v_flex()
+                            .w(px(520.0))
+                            .max_h(px(480.0))
+                            .gap(px(10.0))
+                            .p(px(18.0))
+                            .rounded(px(14.0))
+                            .bg(p.card_bg)
+                            .border_1()
+                            .border_color(p.border)
+                            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(format!("{} {}", t("What's new in", "Yenilikler", "Neu in", "Novedades de", "새 소식"), rs_core::VERSION)))
+                            .child(div().id("rs-whats-new").flex_1().min_h(px(0.0)).overflow_y_scroll().text_size(px(12.0)).text_color(p.text_secondary).child(text))
+                            .child(button("rs-whats-new-close", t("Close", "Kapat", "Schließen", "Cerrar", "닫기"), Btn::Primary, None, true, 1.0, p, close)),
+                    )
+                    .into_any_element()
+            }))
             .children(frame)
     }
 }

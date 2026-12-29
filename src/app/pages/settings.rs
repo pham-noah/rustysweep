@@ -488,6 +488,13 @@ impl Sweep {
                             button("rs-sched-hour", format!("{h:02}:00"), Btn::Quiet, None, true, z, p, next_hour)
                         })
                         .child({
+                            let notes = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.whats_new = Some(release_notes(rs_core::VERSION));
+                                cx.notify();
+                            });
+                            button("rs-update-log", t("Update log", "Güncelleme notları", "Änderungsprotokoll", "Novedades", "업데이트 내역"), Btn::Quiet, None, true, z, p, notes)
+                        })
+                        .child({
                             let on = self.settings.update_check;
                             let hit = cx.listener(|this, _: &ClickEvent, _w, cx| {
                                 this.settings.update_check = !this.settings.update_check;

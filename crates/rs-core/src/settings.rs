@@ -38,6 +38,8 @@ pub struct Settings {
     pub schedule_hour: Option<u8>,
     /// Check GitHub for a newer release when the window opens.
     pub update_check: bool,
+    /// Version this profile last opened; a change shows the update log once.
+    pub last_version: Option<String>,
 }
 
 impl Settings {
