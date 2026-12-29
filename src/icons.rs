@@ -52,12 +52,211 @@ fn expand_env(text: &str) -> String {
 
 /// The icon of the program a startup command runs, as a GPUI image.
 pub fn for_command(command: &str) -> Option<Arc<RenderImage>> {
-    let program = program_of(command);
-    if !program.is_file() {
+    for_path(&program_of(command))
+}
+
+/// The icon of one file (a running program's exe, a shortcut, a script), as a GPUI image.
+pub fn for_path(path: &Path) -> Option<Arc<RenderImage>> {
+    if !path.is_file() {
         return None;
     }
-    let (w, h, bgra) = icon_bitmap(&program)?;
+    let (w, h, bgra) = icon_bitmap(path)?;
     image_from_bgra(w, h, bgra)
+}
+
+/// The icon of every item a scan found, keyed by item id: the program each cache belongs to,
+/// looked for beside the cache folders and, where a profile lives apart from its program (a
+/// Firefox profile), in the usual install spots. Items with no program to pin get no entry and
+/// the Disk list falls back to a letter tile.
+pub fn for_found(found: &[rs_core::scan::Found]) -> std::collections::HashMap<String, Arc<RenderImage>> {
+    // the running programs once for the whole list: asking Windows per item is what makes this slow
+    let mut running: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
+    if found.iter().any(|f| for_item(&f.item.title, &f.item.dirs, &running).is_none()) {
+        for p in rs_core::mem::processes() {
+            if p.path.is_empty() {
+                continue;
+            }
+            let path = PathBuf::from(&p.path);
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                running.entry(norm(stem)).or_insert(path);
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for f in found {
+        if let Some(icon) = for_item(&f.item.title, &f.item.dirs, &running) {
+            out.insert(f.item.id.clone(), icon);
+        }
+    }
+    out
+}
+
+/// The icon of the program a cache belongs to, by its title and where its caches sit.
+pub fn for_item(title: &str, dirs: &[PathBuf], running: &std::collections::HashMap<String, PathBuf>) -> Option<Arc<RenderImage>> {
+    let want = stems_for(title);
+    // the install folder is usually a parent of the cache folder: a browser's `Application`
+    // beside its `User Data`, an Electron app's `app-1.0.x` folder beside its `Cache`
+    for dir in dirs {
+        let mut cur = dir.parent();
+        for _ in 0..5 {
+            let Some(around) = cur else { break };
+            if let Some(exe) = exe_named(around, &want)
+                && let Some(icon) = for_path(&exe)
+            {
+                return Some(icon);
+            }
+            cur = around.parent();
+        }
+    }
+    for p in known_places(title) {
+        if let Some(icon) = for_path(&p) {
+            return Some(icon);
+        }
+    }
+    // Electron apps keep their user data in Roaming while the program sits in LocalAppData
+    // (`%LOCALAPPDATA%\Discord\app-1.0.x\Discord.exe`): look in the usual install roots for a
+    // folder named after the app and take the exe inside it
+    if let Some(icon) = in_install_roots(&want) {
+        return Some(icon);
+    }
+    // and as a last resort the program running right now under that name
+    if let Some(path) = want.iter().find_map(|w| running.get(w))
+        && let Some(icon) = for_path(path)
+    {
+        return Some(icon);
+    }
+    None
+}
+
+/// A folder named after the app under `%LOCALAPPDATA%`, `%LOCALAPPDATA%\Programs` or Program
+/// Files, with the exe inside it (or in its `Application`/`bin`/`app-*` subfolder).
+fn in_install_roots(want: &[String]) -> Option<Arc<RenderImage>> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(&local));
+        roots.push(PathBuf::from(&local).join("Programs"));
+    }
+    for k in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(p) = std::env::var_os(k) {
+            roots.push(PathBuf::from(p));
+        }
+    }
+    for root in roots {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = norm(&ent.file_name().to_string_lossy());
+            let named = want.iter().any(|w| {
+                w.len() >= 3 && (name == *w || name.starts_with(w.as_str()) || (w.len() >= 5 && name.contains(w.as_str())))
+            });
+            if !named {
+                continue;
+            }
+            if let Some(exe) = exe_named(&p, want)
+                && let Some(icon) = for_path(&exe)
+            {
+                return Some(icon);
+            }
+        }
+    }
+    None
+}
+
+
+/// Letters and digits only, lower case, so `Microsoft Edge` and `msedge` can be compared as
+/// folder and exe names spell them.
+fn norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// The exe name stems an app's title can go by: its own words, and the ones its vendor chose.
+fn stems_for(title: &str) -> Vec<String> {
+    let t = norm(title);
+    let mut v = vec![t.clone()];
+    const ALIASES: &[(&str, &[&str])] = &[
+        ("microsoftedge", &["msedge"]),
+        ("googlechrome", &["chrome"]),
+        ("googlechromebeta", &["chrome"]),
+        ("googlechromecanary", &["chrome"]),
+        ("visualstudiocode", &["code"]),
+        ("mozillafirefox", &["firefox"]),
+        ("yandexbrowser", &["browser", "yandex"]),
+        ("operagx", &["opera"]),
+    ];
+    for (k, al) in ALIASES {
+        if t == *k {
+            for a in *al {
+                v.push((*a).to_string());
+            }
+        }
+    }
+    v
+}
+
+fn exes_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+        .collect()
+}
+
+/// An exe named like the app in `around` itself, in its `Application`/`bin`/`current` subfolder,
+/// or in an Electron `app-<version>` subfolder.
+fn exe_named(around: &Path, want: &[String]) -> Option<PathBuf> {
+    let pick = |files: Vec<PathBuf>| -> Option<PathBuf> {
+        files.into_iter().find(|p| {
+            p.file_stem()
+                .map(|s| want.iter().any(|w| norm(&s.to_string_lossy()) == *w))
+                .unwrap_or(false)
+        })
+    };
+    if let Some(e) = pick(exes_in(around)) {
+        return Some(e);
+    }
+    for sub in ["Application", "bin", "current"] {
+        if let Some(e) = pick(exes_in(&around.join(sub))) {
+            return Some(e);
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(around) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with("app-") || name.starts_with("app_") {
+                if let Some(e) = pick(exes_in(&p)) {
+                    return Some(e);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Install spots for programs whose caches do not sit under them: a Firefox profile lives in
+/// Roaming, its program in Program Files; Steam keeps its html cache in LocalAppData.
+fn known_places(title: &str) -> Vec<PathBuf> {
+    let t = norm(title);
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let bases = [env("ProgramFiles"), env("ProgramFiles(x86)"), env("LOCALAPPDATA")];
+    let mut out = Vec::new();
+    let rels: &[&str] = match t.as_str() {
+        "firefox" | "mozillafirefox" => &["Mozilla Firefox\\firefox.exe"],
+        "steam" => &["Steam\\steam.exe"],
+        _ => &[],
+    };
+    for rel in rels {
+        for b in bases.iter().flatten() {
+            out.push(b.join(rel));
+        }
+    }
+    out
 }
 
 fn image_from_bgra(w: u32, h: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {

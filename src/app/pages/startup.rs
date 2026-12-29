@@ -58,7 +58,7 @@ impl Sweep {
         for (idx, e) in entries.into_iter().enumerate() {
             let id = startup::id_of(&e);
             let editable = e.source.editable();
-            let preview = preview_tile(&e.name, self.startup_icons.get(&e.command).cloned(), z, p);
+            let preview = app_tile(&e.name, self.startup_icons.get(&e.command).cloned(), 34.0 * z, p);
             let mut row = h_flex()
                 .w_full()
                 .items_center()
@@ -191,36 +191,5 @@ impl Sweep {
         )
         .child(Self::list_fade(p))
         .into_any_element()
-    }
-}
-
-/// The app's own face beside its row: its icon in a soft tile, or — when Windows gives no icon
-/// (a bare command like `rundll32`) — the first letter of its name on a tinted tile, so every
-/// row still has something of its own to be recognised by.
-fn preview_tile(name: &str, icon: Option<Arc<RenderImage>>, z: f32, p: Palette) -> AnyElement {
-    let side = 34.0 * z;
-    let tile = div()
-        .flex_shrink_0()
-        .w(px(side))
-        .h(px(side))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.0))
-        .overflow_hidden()
-        .border_1();
-    match icon {
-        Some(image) => tile
-            .bg(p.tile_bg)
-            .border_color(p.border)
-            .child(img(image).size(px(26.0 * z)).object_fit(ObjectFit::Contain))
-            .into_any_element(),
-        None => {
-            let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".to_string());
-            tile.bg(Hsla { a: 0.15, ..p.accent })
-                .border_color(Hsla { a: 0.30, ..p.accent })
-                .child(div().text_size(px(14.0 * z)).font_weight(FontWeight::BOLD).text_color(p.accent).child(letter))
-                .into_any_element()
-        }
     }
 }

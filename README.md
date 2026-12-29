@@ -87,7 +87,8 @@ Two more pages sit beside the disk cleaner, in the same window.
 **Memory** answers where the RAM went, read-only and without administrator rights. It shows the
 machine's totals as one bar, in use, cached and free, where in use plus cached plus free is the
 whole of physical memory, then committed memory against its limit and the two kernel pools. Under
-that, the fourteen programs asking for the most private memory, largest first. Private memory is
+that, the fourteen programs asking for the most private memory, largest first, each with its own
+icon from its exe (or its first letter where Windows gives none). Private memory is
 what a program has committed, including what Windows has paged out; a working set only says what
 happens to be in RAM this second. The page samples every two seconds while it is open, so a
 program that keeps asking for more while you watch gets a chip with how much it has taken since
@@ -119,7 +120,9 @@ re-reads those folders, so a repeat scan takes seconds. Beside the list, **Bigge
 drive** names the 200 largest files (click one to show it in Explorer) and **File types** ranks
 the extensions that take the most room; type in **Filter folders** to narrow the open folder to
 the names that match. A second scan also says how the drive changed since the saved one
-(`Last scan: +1.2 GB since 2026-12-29`) and marks the top folders that grew.
+(`Last scan: +1.2 GB since 2026-12-29`) and marks the top folders that grew. **Treemap** draws
+the open folder as tiles sized by bytes and coloured by rank, the largest subfolders nested
+inside their parent; click a tile to open that folder and the breadcrumb to go back.
 `rustysweep --usage C:\` prints the same
 tree from a command line (`--depth N`, `--json`).
 

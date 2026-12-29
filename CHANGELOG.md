@@ -7,14 +7,16 @@
 - Premium pass: layered card shadows and accent wash, gradient primary buttons, accent tint on the active tab and selected drive, row cascade, bar growth, quiet buttons lift on hover.
 - Scan rim light runs for every busy job (clean, Usage walk, large-file walk), not only the Disk scan.
 - Disk rows show a pause badge or accent tick instead of sentences; the never-clean lock glows when set; the weekly clean is an animated switch with a sparkle.
+- Disk: each app row shows the program's own icon where it can be found from the cache folders or the running processes, and the state is one badge beside the name (the duplicate leading mark is gone).
 - Tab bar has a glyph for every tab; switching tabs slides and fades the page.
 - Memory: cached is warm amber, free is faint neutral, in use is the accent.
 - Usage: one ring instrument per drive with letter, percent and `used / total`; sweep animates when Visual effects is on.
 - Startup: each program shows its own icon; switches slide.
+- Memory: each program shows its own icon, the same tiles the Startup list uses, read off the UI thread.
 - Settings: Look is Dark, Light or HyperGlass only (the look file picks the starting one on first run, the setting owns it after that). Language override (Automatic, English, Türkçe, Deutsch, Español, 한국어). Animations and effects cycle Full → Balanced → Off. Visual-effects legacy `reduced` still turns everything off.
 
 ### Usage analysis
-- Treemap of the current folder beside the folder list.
+- Treemap of the current folder: squarified tiles sized by bytes and coloured by rank, the biggest subfolders nested inside their parent as deep as they stay readable, labels cut to the room a tile has; click a tile to open that folder and the breadcrumb to go back.
 - Sort the folder rows by size or by name.
 - Open the current folder in Explorer.
 - Export the current folder's children (`name,bytes`) to `Documents\rustysweep-usage-<drive>.csv`.

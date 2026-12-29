@@ -175,10 +175,11 @@ impl Sweep {
                 .gap(px(8.0 * z))
                 .px(px(8.0 * z))
                 .py(px(4.0 * z))
-                .min_h(px(32.0 * z))
+                .min_h(px(36.0 * z))
                 .rounded(px(6.0))
                 .bg(p.tile_bg)
                 .hover(|s| s.bg(p.hover).shadow_xs())
+                .child(app_tile(&pr.name, self.proc_icons.get(&pr.path).cloned(), 26.0 * z, p))
                 .child(
                     v_flex()
                         .flex_1()

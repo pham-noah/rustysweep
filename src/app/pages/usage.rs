@@ -524,12 +524,9 @@ impl Sweep {
                     matching
                 };
                 let shown = ordered.len().min(USAGE_ROWS);
+                let row_ids: &[usize] = if v.treemap { &[] } else { &ordered[..shown] };
                 let mut rows: Vec<AnyElement> = Vec::new();
-                if v.treemap {
-                    let boxes: Vec<usize> = ordered.iter().copied().take(40).collect();
-                    rows.push(treemap(u, &boxes, 0, z, p, cx));
-                }
-                for &c in &ordered[..shown] {
+                for &c in row_ids {
                     let n = u.node(c);
                     let share = (n.bytes as f32 / parent_bytes).clamp(0.0, 1.0);
                     let pct = (share * 100.0).round() as u32;
@@ -626,46 +623,75 @@ impl Sweep {
                     .px(px(16.0 * z))
                     .pt(px(10.0 * z))
                     .child(header);
-                let mut left = v_flex().flex_1().min_w(px(0.0)).min_h(px(0.0)).gap(px(4.0 * z));
-                if ordered.len() > shown {
-                    left = left.child(
-                        div()
-                            .text_size(px(11.5 * z))
-                            .text_color(p.text_tertiary)
-                            .child(i18n::usage_more(ordered.len() - shown)),
-                    );
-                }
-                if rows.is_empty() {
-                    let none = if needle.is_empty() {
+                let none_msg = || {
+                    if needle.is_empty() {
                         t("This folder has no subfolders.", "Bu klasörde alt klasör yok.", "Dieser Ordner hat keine Unterordner.", "Esta carpeta no tiene subcarpetas.", "이 폴더에는 하위 폴더가 없어요.")
                     } else {
                         t("No folders here match the filter.", "Burada süzgece uyan klasör yok.", "Kein Ordner hier passt zum Filter.", "Ninguna carpeta de aquí coincide con el filtro.", "여기에 필터와 맞는 폴더가 없어요.")
-                    };
-                    left = left.child(
-                        div()
-                            .py(px(4.0 * z))
-                            .text_size(px(13.0 * z))
-                            .text_color(p.text_secondary)
-                            .child(none),
-                    );
+                    }
+                };
+                if v.treemap {
+                    // the map takes the whole result area under the header; the list stays in the
+                    // toggle beside it and the breadcrumb above walks back out
+                    if ordered.is_empty() {
+                        col = col.child(
+                            div()
+                                .py(px(4.0 * z))
+                                .text_size(px(13.0 * z))
+                                .text_color(p.text_secondary)
+                                .child(none_msg()),
+                        );
+                    } else {
+                        let vp = window.viewport_size();
+                        let map_w = (f32::from(vp.width) - 64.0).max(320.0);
+                        let map_h = (f32::from(vp.height) - 430.0).max(200.0);
+                        col = col.child(
+                            div()
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .w_full()
+                                .pb(px(12.0 * z))
+                                .child(treemap(u, &ordered, z, p, cx, map_w, map_h)),
+                        );
+                    }
+                    col.into_any_element()
                 } else {
-                    left = left.child(
-                        div()
-                            .id("rs-usage")
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .overflow_y_scroll()
-                            .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(12.0 * z)).children(rows)),
-                    );
+                    let mut left = v_flex().flex_1().min_w(px(0.0)).min_h(px(0.0)).gap(px(4.0 * z));
+                    if ordered.len() > shown {
+                        left = left.child(
+                            div()
+                                .text_size(px(11.5 * z))
+                                .text_color(p.text_tertiary)
+                                .child(i18n::usage_more(ordered.len() - shown)),
+                        );
+                    }
+                    if rows.is_empty() {
+                        left = left.child(
+                            div()
+                                .py(px(4.0 * z))
+                                .text_size(px(13.0 * z))
+                                .text_color(p.text_secondary)
+                                .child(none_msg()),
+                        );
+                    } else {
+                        left = left.child(
+                            div()
+                                .id("rs-usage")
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .overflow_y_scroll()
+                                .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(12.0 * z)).children(rows)),
+                        );
+                    }
+                    // the folder list keeps the left side; the drive's biggest files and file types
+                    // sit beside it so neither is squeezed by the window's height
+                    let mut area = h_flex().flex_1().min_h(px(0.0)).w_full().items_stretch().gap(px(10.0 * z)).child(left);
+                    if !u.biggest.is_empty() || !u.types.is_empty() {
+                        area = area.child(drive_panels(u, z, p, cx));
+                    }
+                    col = col.child(area);
+                    col.into_any_element()
                 }
-                // the folder list keeps the left side; the drive's biggest files and file types
-                // sit beside it so neither is squeezed by the window's height
-                let mut area = h_flex().flex_1().min_h(px(0.0)).w_full().items_stretch().gap(px(10.0 * z)).child(left);
-                if !u.biggest.is_empty() || !u.types.is_empty() {
-                    area = area.child(drive_panels(u, z, p, cx));
-                }
-                col = col.child(area);
-                col.into_any_element()
                 }
             },
         };
@@ -816,69 +842,306 @@ fn drive_panels(u: &usage::Usage, z: f32, p: Palette, cx: &mut Context<Sweep>) -
         .into_any_element()
 }
 
-/// A slice-and-dice treemap of folders: each tile's area follows its bytes, two levels deep,
-/// alternating rows and columns; clicking a tile opens that folder in the list.
-fn treemap(u: &usage::Usage, list: &[usize], depth: u8, z: f32, p: Palette, cx: &mut Context<Sweep>) -> AnyElement {
-    let total: u64 = list.iter().map(|&c| u.node(c).bytes.max(1)).sum::<u64>().max(1);
-    let horizontal = depth % 2 == 0;
-    let mut cont = if horizontal { h_flex() } else { v_flex() };
-    cont = cont.w_full().h_full();
-    if depth >= 2 || list.len() <= 1 || total == 0 {
-        if let Some(&c) = list.first() {
-            let n = u.node(c);
-            let share = (n.bytes as f32 / total as f32).clamp(0.0, 1.0);
-            let alpha = 0.16 + 0.45 * (n.bytes as f32 / u.node(list[0]).bytes.max(1) as f32).min(1.0);
-            let _ = share;
-            let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                if let Some(v) = this.usage.as_mut() {
-                    v.current = c;
-                    v.treemap = false;
-                }
-                cx.notify();
-            });
-            let label = if n.name.is_empty() { n.name.clone() } else { n.name.chars().take(18).collect::<String>() };
-            return h_flex()
-                .id(ElementId::Name(format!("rs-tm-{c}").into()))
-                .flex_1()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .p(px(4.0 * z))
-                .items_end()
-                .cursor_pointer()
-                .bg(Hsla { a: alpha, ..p.accent })
-                .border_1()
-                .border_color(Hsla { a: 0.25, ..p.border_strong })
-                .hover(|s| s.border_color(p.accent))
-                .on_click(on)
-                .child(div().text_size(px(10.0 * z)).text_color(p.text).overflow_hidden().whitespace_nowrap().child(label))
-                .into_any_element();
-        }
-        return div().into_any_element();
+// ------------------------------------------------------------------ the treemap ---- //
+
+/// Top-level folders shown in the map; the rest is left to the list.
+const TM_TOP: usize = 30;
+/// Subfolders nested inside one top-level tile.
+const TM_KIDS: usize = 10;
+
+/// A rectangle in the treemap's unit space: the canvas is `aspect` wide and one unit high, so a
+/// tile's pixel size is its unit size times the canvas height in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TmRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// The worst aspect ratio of a row of tiles whose areas are given by `sum`, `largest` and
+/// `smallest`, if the row is laid along `side`.
+fn worst_aspect(sum: f64, largest: f64, smallest: f64, side: f64) -> f64 {
+    let s2 = sum * sum;
+    let c2 = side * side;
+    (c2 * largest / s2).max(s2 / (c2 * smallest))
+}
+
+/// Squarified treemap layout (Bruls, Huizing and van Wijk): a row is filled along the shorter
+/// side of the free space, taking the next tile while the row's worst aspect ratio improves, so
+/// tiles stay as close to square as the weights allow. `weights` must be descending and above
+/// zero; the rectangles cover `area` in the input order.
+fn squarify(weights: &[f64], area: TmRect) -> Vec<TmRect> {
+    let total: f64 = weights.iter().sum();
+    if weights.is_empty() || total <= 0.0 || area.w <= 0.0 || area.h <= 0.0 {
+        return Vec::new();
     }
-    // split into two halves around half the weight so tiles keep close to proportional area
-    let mut acc = 0u64;
-    let mut cut = 1usize;
-    for (i, &c) in list.iter().enumerate() {
-        acc += u.node(c).bytes.max(1);
-        if acc >= total / 2 && i + 1 < list.len() {
-            cut = i + 1;
-            break;
+    let areas: Vec<f64> = weights.iter().map(|w| w.max(1e-9) * area.w * area.h / total).collect();
+    let mut out = Vec::with_capacity(weights.len());
+    let mut free = area;
+    let mut i = 0;
+    while i < areas.len() && free.w > 1e-12 && free.h > 1e-12 {
+        let side = free.w.min(free.h);
+        let (mut sum, mut largest, mut smallest) = (areas[i], areas[i], areas[i]);
+        let mut best = worst_aspect(sum, largest, smallest, side);
+        let mut end = i + 1;
+        while end < areas.len() {
+            let a = areas[end];
+            let (s2, l2, m2) = (sum + a, largest.max(a), smallest.min(a));
+            let aspect = worst_aspect(s2, l2, m2, side);
+            if aspect > best {
+                break;
+            }
+            best = aspect;
+            sum = s2;
+            largest = l2;
+            smallest = m2;
+            end += 1;
         }
-    }
-    for part in [&list[..cut], &list[cut..]] {
-        if part.is_empty() {
-            continue;
-        }
-        let w: u64 = part.iter().map(|&c| u.node(c).bytes.max(1)).sum();
-        let share = (w as f32 / total as f32).clamp(0.02, 1.0);
-        let child = treemap(u, part, depth + 1, z, p, cx);
-        cont = if horizontal {
-            cont.child(div().h_full().w(relative(share)).min_w(px(0.0)).min_h(px(0.0)).child(child))
+        if free.w >= free.h {
+            // a column on the left at full height, split into tiles top to bottom
+            let thick = (sum / free.h).min(free.w);
+            let mut y = free.y;
+            for (n, k) in (i..end).enumerate() {
+                let last = n + 1 == end - i;
+                let left = free.y + free.h - y;
+                let h = if last { left } else { (areas[k] / thick).min(left) };
+                out.push(TmRect { x: free.x, y, w: thick, h });
+                y += h;
+            }
+            free.x += thick;
+            free.w -= thick;
         } else {
-            cont.child(div().w_full().h(relative(share)).min_w(px(0.0)).min_h(px(0.0)).child(child))
-        };
+            // a row along the top at full width, split into tiles left to right
+            let thick = (sum / free.w).min(free.h);
+            let mut x = free.x;
+            for (n, k) in (i..end).enumerate() {
+                let last = n + 1 == end - i;
+                let left = free.x + free.w - x;
+                let w = if last { left } else { (areas[k] / thick).min(left) };
+                out.push(TmRect { x, y: free.y, w, h: thick });
+                x += w;
+            }
+            free.y += thick;
+            free.h -= thick;
+        }
+        i = end;
     }
-    div().w_full().h(px(220.0 * z)).rounded(px(8.0)).overflow_hidden().border_1().border_color(p.border).child(cont).into_any_element()
+    out
+}
+
+/// The hue of the i-th largest folder: the accent first, then spread round the wheel a step at a
+/// time so neighbouring tiles never read alike.
+fn tile_hue(accent: f32, i: usize) -> f32 {
+    const STEPS: [f32; 8] = [0.0, 0.13, 0.27, 0.39, 0.52, 0.64, 0.77, 0.89];
+    let wheel = (i / STEPS.len()) as f32 * 0.05;
+    (accent + STEPS[i % STEPS.len()] + wheel).rem_euclid(1.0)
+}
+
+/// The two ends of a tile's gradient: top-left lighter, bottom-right the base tone. Each nesting
+/// level steps a little lighter (darker on the light theme) and siblings vary a touch, so a
+/// parent still reads as the frame around its children and no two neighbours look alike.
+fn tile_fill(hue: f32, dark: bool, depth: usize, variant: usize) -> (Hsla, Hsla) {
+    let lift = (variant % 3) as f32 * 0.022;
+    let d = depth.min(2) as f32;
+    if dark {
+        let s = (0.42 + d * 0.03).min(0.60);
+        let l = 0.33 + d * 0.075 + lift;
+        (
+            Hsla { h: hue, s, l: (l + 0.08).min(0.78), a: 1.0 },
+            Hsla { h: hue, s: (s * 1.05).min(1.0), l, a: 1.0 },
+        )
+    } else {
+        let s = (0.48 + d * 0.03).min(0.65);
+        let l = 0.75 - d * 0.065 - lift;
+        (
+            Hsla { h: hue, s, l: (l + 0.05).min(0.92), a: 1.0 },
+            Hsla { h: hue, s: (s * 1.05).min(1.0), l, a: 1.0 },
+        )
+    }
+}
+
+/// Text on a tile: near white on the dark theme, near black on the light one, whatever the tile's
+/// own hue.
+fn tile_ink(dark: bool) -> Hsla {
+    if dark {
+        Hsla { h: 0.0, s: 0.0, l: 1.0, a: 0.95 }
+    } else {
+        Hsla { h: 0.0, s: 0.0, l: 0.10, a: 0.92 }
+    }
+}
+
+/// `name` cut to the characters that fit `room_px` at `font_px`, with an ellipsis when it had to
+/// be shortened; empty when there is no room for even one letter.
+fn fit_name(name: &str, room_px: f32, font_px: f32) -> String {
+    if room_px <= 0.0 || font_px <= 0.0 {
+        return String::new();
+    }
+    let max = (room_px / (font_px * 0.52)).floor() as usize;
+    let count = name.chars().count();
+    if count <= max {
+        name.to_string()
+    } else if max <= 1 {
+        String::new()
+    } else {
+        let mut s: String = name.chars().take(max - 1).collect();
+        s.push('…');
+        s
+    }
+}
+
+/// One tile of the map and, when it has the room, the subfolders inside it: depth 0 is a folder
+/// of the open one, deeper levels nest below it until the tiles get too small to read. `hue`
+/// stays the family colour of the top-level folder, so a whole branch reads as one.
+#[allow(clippy::too_many_arguments)]
+fn tm_tile(
+    u: &usage::Usage,
+    id: usize,
+    r: TmRect,
+    depth: usize,
+    hue: f32,
+    variant: usize,
+    aspect: f64,
+    ppu: f64,
+    z: f32,
+    p: Palette,
+    out: &mut Vec<AnyElement>,
+    cx: &mut Context<Sweep>,
+) {
+    let n = u.node(id);
+    let w_t = (r.w * ppu) as f32;
+    let h_t = (r.h * ppu) as f32;
+    let (min_w, min_h) = if depth == 0 { (8.0, 8.0) } else { (16.0, 14.0) };
+    if w_t < min_w * z || h_t < min_h * z {
+        return;
+    }
+    let ink = tile_ink(p.dark);
+    let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+        if let Some(v) = this.usage.as_mut() {
+            v.current = id;
+        }
+        cx.notify();
+    });
+    // subfolders worth drawing inside: at least half a percent of this folder, the biggest few
+    const NEST: [(f32, f32); 2] = [(120.0, 84.0), (96.0, 64.0)];
+    let mut kids: Vec<usize> = Vec::new();
+    if depth < NEST.len() && w_t >= NEST[depth].0 * z && h_t >= NEST[depth].1 * z {
+        kids = u.children(id).to_vec();
+        kids.sort_by_key(|&x| std::cmp::Reverse(u.node(x).bytes));
+        kids.retain(|&k| u.node(k).bytes * 200 >= n.bytes.max(1));
+        kids.truncate(TM_KIDS);
+    }
+    let nesting = !kids.is_empty();
+    // small tiles get a small radius, so they stay rectangles instead of turning into pills
+    let radius = (if depth == 0 { 7.0 } else { 5.0 } * z).min(w_t.min(h_t) * 0.22).max(1.5);
+    let (top, bottom) = tile_fill(hue, p.dark, depth, variant);
+    let font = if depth == 0 { 12.5 } else { 11.0 } * z;
+    let show_name = w_t >= (if depth == 0 { 44.0 } else { 54.0 }) * z && h_t >= 20.0 * z;
+    // a tile with children drawn inside gives the header room only for its name; the size
+    // would sit under the children's own first row
+    let show_size = !nesting && w_t >= 76.0 * z && h_t >= 42.0 * z && show_name;
+    let name = if show_name { fit_name(&n.name, w_t - 14.0 * z, font) } else { String::new() };
+    let mut body = v_flex()
+        .size_full()
+        .rounded(px(radius))
+        .overflow_hidden()
+        .bg(linear_gradient(140., linear_color_stop(top, 0.0), linear_color_stop(bottom, 1.0)))
+        .border_1()
+        .border_color(Hsla { a: 0.12, ..p.text })
+        .hover(|s| s.border_color(Hsla { a: 0.9, ..p.accent }));
+    if !name.is_empty() {
+        body = body.child(
+            v_flex()
+                .px(px(7.0 * z))
+                .pt(px(5.0 * z))
+                .gap(px(1.0 * z))
+                .child(
+                    div()
+                        .text_size(px(font))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(name),
+                )
+                .when(show_size, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(10.5 * z))
+                            .font_features(tnum())
+                            .text_color(Hsla { a: 0.80, ..ink })
+                            .whitespace_nowrap()
+                            .child(human(n.bytes)),
+                    )
+                }),
+        );
+    }
+    out.push(
+        div()
+            .id(ElementId::Name(format!("rs-tm-{id}").into()))
+            .absolute()
+            .left(relative((r.x / aspect) as f32))
+            .top(relative(r.y as f32))
+            .w(relative((r.w / aspect) as f32))
+            .h(relative(r.h as f32))
+            .p(px((if depth == 0 { 1.5 } else { 1.0 }) * z))
+            .cursor_pointer()
+            .on_click(on)
+            .child(body)
+            .into_any_element(),
+    );
+    if !nesting {
+        return;
+    }
+    // the header keeps the tile's own name clear of the children drawn over it: padding above,
+    // one line of text at the font's line height, and air below
+    let gap = (1.5 * z) as f64 / ppu;
+    let head_px = if show_name { 5.0 * z + font * 1.65 + 4.0 * z } else { 4.0 * z };
+    let head = head_px as f64 / ppu;
+    let inner = TmRect {
+        x: r.x + gap,
+        y: r.y + gap + head,
+        w: (r.w - 2.0 * gap).max(0.0),
+        h: (r.h - 2.0 * gap - head).max(0.0),
+    };
+    if inner.w <= 0.0 || inner.h <= 0.0 {
+        return;
+    }
+    let kw: Vec<f64> = kids.iter().map(|&k| u.node(k).bytes.max(1) as f64).collect();
+    let krects = squarify(&kw, inner);
+    for (j, (&k, &kr)) in kids.iter().zip(krects.iter()).enumerate() {
+        tm_tile(u, k, kr, depth + 1, hue, variant + 1 + j, aspect, ppu, z, p, out, cx);
+    }
+}
+
+/// The treemap of the folders under the open one: squarified tiles sized by bytes and coloured
+/// by rank, with subfolders nested inside their parent as deep as they stay readable; a click
+/// walks into a folder and the breadcrumb walks back out. `w_px` and `h_px` are the map's size on
+/// screen, used both for the layout's proportions and to decide what fits inside a tile.
+fn treemap(u: &usage::Usage, list: &[usize], z: f32, p: Palette, cx: &mut Context<Sweep>, w_px: f32, h_px: f32) -> AnyElement {
+    let mut ids: Vec<usize> = list.to_vec();
+    ids.sort_by(|a, b| u.node(*b).bytes.cmp(&u.node(*a).bytes).then_with(|| u.node(*a).name.cmp(&u.node(*b).name)));
+    ids.truncate(TM_TOP);
+    let aspect = (w_px / h_px.max(1.0)).clamp(1.2, 6.0) as f64;
+    let ppu = h_px.max(1.0) as f64; // pixels per unit: the canvas is one unit high
+    let canvas = TmRect { x: 0.0, y: 0.0, w: aspect, h: 1.0 };
+    let weights: Vec<f64> = ids.iter().map(|&c| u.node(c).bytes.max(1) as f64).collect();
+    let rects = squarify(&weights, canvas);
+    let mut tiles: Vec<AnyElement> = Vec::new();
+    for (i, (&c, &r)) in ids.iter().zip(rects.iter()).enumerate() {
+        tm_tile(u, c, r, 0, tile_hue(p.accent.h, i), 0, aspect, ppu, z, p, &mut tiles, cx);
+    }
+    div()
+        .id("rs-treemap")
+        .relative()
+        .size_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .rounded(px(10.0 * z))
+        .overflow_hidden()
+        .bg(Hsla { a: if p.dark { 0.30 } else { 0.06 }, ..p.text })
+        .children(tiles)
+        .into_any_element()
 }
 
 // ------------------------------------------------------------------ the drive ring ----
@@ -1122,4 +1385,80 @@ fn elevated_usage(root: &std::path::Path, budget: std::time::Duration) -> Option
 #[cfg(not(windows))]
 fn elevated_usage(_root: &std::path::Path, _budget: std::time::Duration) -> Option<usage::Usage> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    // explicitly, not `super::*`: the page imports gpui's own `test` macro, which would shadow
+    // the built-in attribute and recurse while expanding it
+    use super::{TmRect, fit_name, squarify, tile_hue};
+
+    const EPS: f64 = 1e-4;
+
+    fn area(r: &TmRect) -> f64 {
+        r.w * r.h
+    }
+
+    #[test]
+    fn squarify_covers_the_map_in_order_with_proportional_areas() {
+        let weights = [0.42, 0.21, 0.13, 0.08, 0.06, 0.05, 0.03, 0.02];
+        let canvas = TmRect { x: 0.0, y: 0.0, w: 4.0, h: 1.0 };
+        let rects = squarify(&weights, canvas);
+        assert_eq!(rects.len(), weights.len());
+        let total: f64 = weights.iter().sum();
+        for (w, r) in weights.iter().zip(&rects) {
+            let want = w / total * canvas.w * canvas.h;
+            assert!((area(r) - want).abs() < 1e-3, "tile area {} vs {want}", area(r));
+            assert!(r.x >= -EPS && r.y >= -EPS, "inside the canvas: {r:?}");
+            assert!(r.x + r.w <= canvas.w + EPS && r.y + r.h <= canvas.h + EPS, "inside the canvas: {r:?}");
+        }
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let ox = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+                let oy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+                assert!(ox <= EPS || oy <= EPS, "two tiles overlap: {a:?} and {b:?}");
+            }
+        }
+        // the map is filled to its far corner
+        let far_x = rects.iter().map(|r| r.x + r.w).fold(0.0f64, f64::max);
+        let far_y = rects.iter().map(|r| r.y + r.h).fold(0.0f64, f64::max);
+        assert!((far_x - canvas.w).abs() < EPS && (far_y - canvas.h).abs() < EPS);
+    }
+
+    #[test]
+    fn squarify_keeps_tiles_from_turning_into_slivers() {
+        let weights = [0.5, 0.25, 0.12, 0.07, 0.04, 0.02];
+        let canvas = TmRect { x: 0.0, y: 0.0, w: 3.0, h: 1.0 };
+        for (w, r) in weights.iter().zip(&squarify(&weights, canvas)) {
+            let aspect = r.w.max(r.h) / r.w.min(r.h);
+            assert!(aspect <= 12.0, "tile of {w} is a sliver: {r:?}");
+        }
+    }
+
+    #[test]
+    fn one_folder_fills_the_whole_map_and_nothing_fills_an_empty_one() {
+        let canvas = TmRect { x: 1.0, y: 2.0, w: 3.0, h: 1.0 };
+        let one = squarify(&[7.0], canvas);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0], canvas);
+        assert!(squarify(&[], canvas).is_empty());
+        assert!(squarify(&[0.0, 0.0], canvas).is_empty());
+    }
+
+    #[test]
+    fn tiles_get_their_own_hues_and_long_names_are_cut_to_the_room() {
+        let a = tile_hue(0.48, 0);
+        assert!((a - 0.48).abs() < 1e-6, "the biggest folder wears the accent");
+        let hues: Vec<f32> = (0..8).map(|i| tile_hue(0.48, i)).collect();
+        for (i, h) in hues.iter().enumerate() {
+            for g in &hues[i + 1..] {
+                assert!((h - g).abs() > 0.05, "two of the first eight hues sit too close: {hues:?}");
+            }
+        }
+        assert!((0.0..1.0).contains(&tile_hue(0.48, 25)));
+
+        assert_eq!(fit_name("Users", 200.0, 12.5), "Users");
+        assert_eq!(fit_name("Program Files (x86)", 60.0, 12.5), "Program …");
+        assert_eq!(fit_name("Windows", 0.0, 12.5), "");
+    }
 }

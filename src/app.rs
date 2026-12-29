@@ -191,6 +191,11 @@ pub struct Sweep {
     startup_error: Option<String>,
     /// Each startup program's own icon, by command line, read once from the exe it runs.
     startup_icons: HashMap<String, Arc<RenderImage>>,
+    /// Icons of the biggest programs the Memory page lists, keyed by their exe path; each path is
+    /// read once, off the UI thread.
+    proc_icons: HashMap<String, Arc<RenderImage>>,
+    /// The app icon each Disk item belongs to, keyed by item id, read when the scan lands.
+    disk_icons: HashMap<String, Arc<RenderImage>>,
     /// Whether the weekly clean is registered in Task Scheduler.
     scheduled: bool,
     schedule_error: Option<String>,
@@ -401,6 +406,37 @@ fn human(bytes: u64) -> String {
         i += 1;
     }
     if i == 0 { format!("{bytes} bytes") } else { format!("{v:.1} {}", UNITS[i]) }
+}
+
+/// A program's own face beside its row: its icon in a soft tile, or — when Windows gives no icon
+/// (a bare command like `rundll32`, or a program that refuses the query) — the first letter of its
+/// name on a tinted tile, so every row still has something of its own to be recognised by.
+/// `side` is the tile's edge in already-scaled pixels.
+pub(in crate::app) fn app_tile(name: &str, icon: Option<Arc<RenderImage>>, side: f32, p: Palette) -> AnyElement {
+    let tile = div()
+        .flex_shrink_0()
+        .w(px(side))
+        .h(px(side))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(side * 0.26))
+        .overflow_hidden()
+        .border_1();
+    match icon {
+        Some(image) => tile
+            .bg(p.tile_bg)
+            .border_color(p.border)
+            .child(img(image).size(px(side * 0.76)).object_fit(ObjectFit::Contain))
+            .into_any_element(),
+        None => {
+            let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".to_string());
+            tile.bg(Hsla { a: 0.15, ..p.accent })
+                .border_color(Hsla { a: 0.30, ..p.accent })
+                .child(div().text_size(px(side * 0.42)).font_weight(FontWeight::BOLD).text_color(p.accent).child(letter))
+                .into_any_element()
+        }
+    }
 }
 
 /// Free space on the system drive right now, for the "C: now has X free" line.
@@ -698,6 +734,8 @@ impl Sweep {
             startup: None,
             startup_error: None,
             startup_icons: HashMap::new(),
+            proc_icons: HashMap::new(),
+            disk_icons: HashMap::new(),
             scheduled: schedule::installed(),
             schedule_error: None,
             large: None,
@@ -781,15 +819,17 @@ impl Sweep {
                     let roots = Roots::from_env();
                     let table = rules::embedded(&roots)?;
                     let report = rs_core::sweep::sweep(&roots, &table, SCAN_BUDGET, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
+                    let icons = crate::icons::for_found(&report.found);
                     let receipt = rs_core::log::load_receipt(&log);
-                    Ok::<(scan::Report, f32, Option<Receipt>), String>((report, started.elapsed().as_secs_f32(), receipt))
+                    Ok::<(scan::Report, f32, Option<Receipt>, HashMap<String, Arc<RenderImage>>), String>((report, started.elapsed().as_secs_f32(), receipt, icons))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.scanning = false;
                 this.scan_done = Some(Instant::now());
                 match result {
-                    Ok((report, secs, receipt)) => {
+                    Ok((report, secs, receipt, icons)) => {
+                        this.disk_icons = icons;
                         this.checked = report
                             .found
                             .iter()
@@ -867,24 +907,59 @@ impl Sweep {
         }
         self.mem_polling = true;
         cx.spawn(async move |this, cx| {
+            // icons read once per exe path for this run of the page; a path with no icon is kept
+            // as None so it is not asked for again every two seconds
+            let mut icons: HashMap<String, Option<Arc<RenderImage>>> = HashMap::new();
             loop {
                 let (m, procs) = cx.background_executor().spawn(async { (mem::memory(), mem::processes()) }).await;
+                let mut sorted = procs;
+                sorted.sort_by_key(|p| std::cmp::Reverse(p.private));
+                // the icons of the biggest few programs, read off the UI thread before the sample
+                // is drawn; only the paths not asked for yet
+                let need: Vec<String> = sorted
+                    .iter()
+                    .take(14)
+                    .map(|p| p.path.clone())
+                    .filter(|path| !path.is_empty() && !icons.contains_key(path))
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect();
+                if !need.is_empty() {
+                    let loaded: Vec<(String, Option<Arc<RenderImage>>)> = cx
+                        .background_executor()
+                        .spawn(async move {
+                            need.into_iter()
+                                .map(|path| {
+                                    let icon = crate::icons::for_path(std::path::Path::new(&path));
+                                    (path, icon)
+                                })
+                                .collect()
+                        })
+                        .await;
+                    icons.extend(loaded);
+                }
+                let shown: Vec<(String, Arc<RenderImage>)> = sorted
+                    .iter()
+                    .take(14)
+                    .filter_map(|p| icons.get(&p.path).and_then(|o| o.as_ref()).map(|icon| (p.path.clone(), icon.clone())))
+                    .collect();
                 let Ok(keep) = this.update(cx, |this, cx| {
                     if this.page != Page::Memory {
                         this.mem_polling = false;
                         return false;
                     }
-                    let mut procs = procs;
-                    procs.sort_by_key(|p| std::cmp::Reverse(p.private));
                     this.mem = Some(m);
                     match this.mem_watch.as_mut() {
-                        Some(w) => this.growth = w.observe(&procs),
+                        Some(w) => this.growth = w.observe(&sorted),
                         None => {
                             this.growth.clear();
-                            this.mem_watch = Some(mem::Watch::new(&procs));
+                            this.mem_watch = Some(mem::Watch::new(&sorted));
                         }
                     }
-                    this.procs = procs;
+                    for (path, icon) in shown {
+                        this.proc_icons.entry(path).or_insert(icon);
+                    }
+                    this.procs = sorted;
                     cx.notify();
                     true
                 }) else {
@@ -2214,6 +2289,9 @@ impl Sweep {
                         let s = s.bg(p.hover);
                         if p.glow { s.shadow_xs() } else { s }
                     });
+                // the app's own face beside the row, like the Startup and Memory lists
+                let row_icon = r.ids.first().and_then(|id| self.disk_icons.get(id)).cloned();
+                row = row.child(app_tile(&r.title, row_icon, 26.0 * z, p));
                 if self.advanced {
                     let id = r.ids.first().cloned().unwrap_or_default();
                     let id2 = id.clone();
@@ -2230,11 +2308,10 @@ impl Sweep {
                                 });
                             }),
                     );
-                } else if r.running {
-                    row = row.child(icon(ICON_PAUSE, 16.0 * z, p.text_secondary));
-                } else {
-                    row = row.child(icon(ICON_CHECK, 16.0 * z, p.accent));
                 }
+                // in the simple view the badge beside the name is the one state mark -- a tick when
+                // ready, an amber pause when open, a lock when never cleaned -- so a row reads as
+                // tile, name, state, size, lock with nothing twice
                 let title_color = if excl { p.text_tertiary } else if r.running { p.text_secondary } else { p.text };
                 // status by symbol, not sentence: amber pause badge when open, accent tick when ready
                 let badge = |ic: &'static str, c: Hsla| -> AnyElement {

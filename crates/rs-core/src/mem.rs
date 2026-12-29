@@ -35,6 +35,8 @@ pub struct Memory {
 pub struct Proc {
     pub pid: u32,
     pub name: String,
+    /// The full path of the program's exe when Windows let us read it, so its icon can be shown.
+    pub path: String,
     pub private: u64,
     pub working_set: u64,
 }
@@ -180,8 +182,9 @@ mod win {
             let mut path = [0u16; 1024];
             let mut plen = path.len() as u32;
             let named = unsafe { QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut plen) };
+            let mut full = String::new();
             let name = if named != 0 && plen > 0 {
-                let full = String::from_utf16_lossy(&path[..plen as usize]);
+                full = String::from_utf16_lossy(&path[..plen as usize]);
                 full.rsplit('\\').next().unwrap_or(&full).to_string()
             } else {
                 let mut buf = [0u16; 260];
@@ -192,7 +195,7 @@ mod win {
             if ok == 0 {
                 continue;
             }
-            out.push(Proc { pid, name, private: pmc.PrivateUsage as u64, working_set: pmc.WorkingSetSize as u64 });
+            out.push(Proc { pid, name, path: full, private: pmc.PrivateUsage as u64, working_set: pmc.WorkingSetSize as u64 });
         }
         out
     }
@@ -230,7 +233,7 @@ mod tests {
     const MB: u64 = 1024 * 1024;
 
     fn p(pid: u32, name: &str, private: u64) -> Proc {
-        Proc { pid, name: name.to_string(), private, working_set: private / 2 }
+        Proc { pid, name: name.to_string(), path: String::new(), private, working_set: private / 2 }
     }
 
     #[test]
