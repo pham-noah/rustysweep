@@ -11,29 +11,49 @@ impl Sweep {
                 .flex_1()
                 .w_full()
                 .rounded(px(12.0))
-                .bg(p.card_bg)
+                .bg(card_bg(p))
                 .border_1()
                 .border_color(p.border)
+                .shadow(card_shadow(p, false, z))
                 .px(px(16.0 * z))
                 .py(px(12.0 * z))
+                .gap(px(8.0 * z))
                 .child(
                     div()
                         .text_size(px(13.0 * z))
                         .text_color(p.text_secondary)
                         .child(t("Reading memory…", "Bellek okunuyor…", "Arbeitsspeicher wird gelesen…", "Leyendo la memoria…", "메모리 정보 읽는 중…")),
                 )
+                .child(sweep_line(p))
                 .into_any_element();
         };
         let cached_color = Hsla { a: 0.38, ..p.text };
         let total = m.total.max(1) as f32;
-        let seg = |bytes: u64, color: Hsla| div().h_full().w(relative((bytes as f32 / total).clamp(0.0, 1.0))).bg(color);
-        let mut bar = h_flex().w_full().h(px(8.0 * z)).rounded(px(4.0)).overflow_hidden().bg(Hsla { a: 0.10, ..p.text });
-        if m.in_use > 0 {
-            bar = bar.child(seg(m.in_use, p.accent));
-        }
-        if m.cached > 0 {
-            bar = bar.child(seg(m.cached, cached_color));
-        }
+        let seg = |bytes: u64, color: Hsla, glow: f32| {
+            div()
+                .h_full()
+                .w(relative((bytes as f32 / total).clamp(0.0, 1.0)))
+                .bg(linear_gradient(90., linear_color_stop(Hsla { l: (color.l + 0.08).min(1.0), ..color }, 0.0), linear_color_stop(color, 1.0)))
+                .when(glow > 0.0, |d| {
+                    d.shadow(vec![BoxShadow::new(px(0.), px(0.), Hsla { a: glow, ..color }).blur_radius(px(8.0 * z))])
+                })
+        };
+        let bar = h_flex()
+            .w_full()
+            .h(px(8.0 * z))
+            .rounded(px(4.0))
+            .overflow_hidden()
+            .bg(Hsla { a: 0.10, ..p.text })
+            .when(m.in_use > 0, |d| d.child(seg(m.in_use, p.accent, 0.55)))
+            .when(m.cached > 0, |d| d.child(seg(m.cached, cached_color, 0.0)));
+        let bar: AnyElement = if p.fx {
+            bar.with_animation(ElementId::Name(format!("rs-memtop-{}-{}", m.in_use, m.cached).into()), Animation::new(Duration::from_millis(280)), |el, d| {
+                el.opacity(d.clamp(0.0, 1.0))
+            })
+            .into_any_element()
+        } else {
+            bar.into_any_element()
+        };
         let dot = |c: Hsla| div().w(px(8.0 * z)).h(px(8.0 * z)).rounded(px(4.0)).bg(c);
         let legend_item = |c: Hsla, label: &'static str, value: String| {
             h_flex()
@@ -48,12 +68,13 @@ impl Sweep {
             .min_h(px(0.0))
             .w_full()
             .rounded(px(12.0))
-            .bg(p.card_bg)
+            .bg(card_bg(p))
             .border_1()
             .border_color(p.border)
             .overflow_hidden()
             .relative()
-            .when(p.glass, |d| d.shadow_lg().child(Self::glass_edge(p)))
+            .shadow(card_shadow(p, true, z))
+            .when(p.glass, |d| d.child(Self::glass_edge(p)))
             .child(
                 v_flex()
                     .w_full()
@@ -66,7 +87,7 @@ impl Sweep {
                             .w_full()
                             .items_end()
                             .gap(px(8.0 * z))
-                            .child(div().text_size(px(30.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(human(m.in_use)))
+                            .child(div().text_size(px(32.0 * z)).font_weight(FontWeight::SEMIBOLD).font_features(tnum()).text_color(p.text).child(human(m.in_use)))
                             .child(
                                 div()
                                     .pb(px(4.0 * z))
@@ -74,20 +95,7 @@ impl Sweep {
                                     .text_color(p.text_secondary)
                                     .child(i18n::in_use_of(&human(m.total))),
                             )
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .pb(px(4.0 * z))
-                                    .text_size(px(11.0 * z))
-                                    .text_color(p.text_tertiary)
-                                    .child(
-                                        t("Cached memory holds files that were already read. Windows frees it when something needs the room.",
-                                            "Önbellekteki bellek daha önce okunmuş dosyaları tutar. Bir şey yer isteyince Windows bunu serbest bırakır.",
-                                            "Zwischengespeicherter Speicher hält bereits gelesene Dateien. Windows gibt ihn frei, wenn etwas Platz braucht.",
-                                            "La memoria en caché guarda archivos ya leídos. Windows la libera cuando algo necesita el espacio.",
-                                            "캐시된 메모리에는 이미 읽은 파일이 보관돼요. 공간이 필요하면 Windows가 자동으로 비워요."),
-                                    ),
-                            ),
+                            .child(div().flex_1()),
                     )
                     .child(bar)
                     .child(
@@ -101,12 +109,14 @@ impl Sweep {
                             .child(
                                 div()
                                     .text_size(px(11.0 * z))
+                                    .font_features(tnum())
                                     .text_color(p.text_tertiary)
                                     .child(i18n::committed(&human(m.commit), &human(m.commit_limit))),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.0 * z))
+                                    .font_features(tnum())
                                     .text_color(p.text_tertiary)
                                     .child(i18n::pools(&human(m.paged_pool), &human(m.nonpaged_pool))),
                             ),
@@ -121,6 +131,21 @@ impl Sweep {
                     .px(px(16.0 * z))
                     .pt(px(8.0 * z))
                     .pb(px(6.0 * z))
+                    .gap(px(6.0 * z))
+                    .child({
+                        let dot0 = div().size(px(6.0 * z)).rounded_full().bg(p.accent);
+                        if p.fx {
+                            dot0.with_animation("rs-live-dot", Animation::new(Duration::from_millis(1800)).repeat(), move |el, d| {
+                                let t = (d * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+                                el.opacity(0.25 + 0.75 * t).shadow(vec![
+                                    BoxShadow::new(px(0.), px(0.), Hsla { a: 0.7 * t, ..p.accent }).blur_radius(px(8.0 * z)),
+                                ])
+                            })
+                            .into_any_element()
+                        } else {
+                            dot0.into_any_element()
+                        }
+                    })
                     .child(
                         div()
                             .text_size(px(11.5 * z))
@@ -151,6 +176,7 @@ impl Sweep {
                 .min_h(px(32.0 * z))
                 .rounded(px(6.0))
                 .bg(p.tile_bg)
+                .hover(|s| s.bg(p.hover).shadow_xs())
                 .child(
                     v_flex()
                         .flex_1()
@@ -171,7 +197,25 @@ impl Sweep {
                                 .rounded(px(1.0))
                                 .bg(Hsla { a: 0.07, ..p.text })
                                 .overflow_hidden()
-                                .child(div().h_full().w(relative(share)).bg(Hsla { a: 0.55, ..p.accent })),
+                                .child({
+                                    let fill = div()
+                                        .h_full()
+                                        .rounded(px(1.0))
+                                        .bg(linear_gradient(
+                                            90.,
+                                            linear_color_stop(Hsla { a: 0.35, ..p.accent }, 0.0),
+                                            linear_color_stop(Hsla { a: 0.95, ..p.accent }, 1.0),
+                                        ))
+                                        .shadow(vec![BoxShadow::new(px(0.), px(0.), Hsla { a: 0.45, ..p.accent }).blur_radius(px(5.0 * z))]);
+                                    if p.fx {
+                                        fill.with_animation(("rs-membar", pr.pid), Animation::new(Duration::from_millis(420)), move |el, d| {
+                                            el.w(relative(share * d.clamp(0.0, 1.0)))
+                                        })
+                                        .into_any_element()
+                                    } else {
+                                        fill.w(relative(share)).into_any_element()
+                                    }
+                                }),
                         ),
                 );
             if let Some(delta) = grown {
@@ -195,6 +239,7 @@ impl Sweep {
                     .flex()
                     .justify_end()
                     .text_size(px(12.0 * z))
+                    .font_features(tnum())
                     .text_color(p.text_secondary)
                     .whitespace_nowrap()
                     .child(human(pr.private)),

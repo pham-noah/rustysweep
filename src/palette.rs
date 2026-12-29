@@ -31,6 +31,8 @@ pub struct Palette {
     /// The window is showing HyperGlass: cards thin out so the blur reads through them and they
     /// catch a light edge.
     pub glass: bool,
+    /// Visual effects on (glows, shadows, motion); off when the person picks the plain look.
+    pub fx: bool,
 }
 
 fn hex(c: u32) -> Hsla {
@@ -123,6 +125,7 @@ impl Palette {
             selection_border: hexa(accent, 0.55),
             danger: hex(0xC42B1C),
             glass: false,
+            fx: true,
         }
     }
 
@@ -163,6 +166,7 @@ impl Palette {
             selection_border: hexa(accent, 0.55),
             danger: hex(0xFF99A4),
             glass: false,
+            fx: true,
         }
     }
 

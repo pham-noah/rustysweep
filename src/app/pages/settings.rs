@@ -28,13 +28,16 @@ impl Sweep {
         let mut card = v_flex()
             .w_full()
             .rounded(px(12.0))
-            .bg(p.card_bg)
+            .bg(card_bg(p))
             .border_1()
             .border_color(p.border)
             .px(px(18.0 * z))
             .py(px(14.0 * z))
             .gap(px(12.0 * z))
-            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
+            .relative()
+            .overflow_hidden()
+            .shadow(card_shadow(p, true, z))
+            .when(p.glass, |d| d.child(Self::glass_edge(p)));
         card = card
             .child(
                 v_flex()
@@ -45,14 +48,7 @@ impl Sweep {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
                             .child(t("Settings", "Ayarlar", "Einstellungen", "Ajustes", "설정")),
-                    )
-                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(t(
-                        "Changes save as you make them. Everything stays on this PC.",
-                        "Değişiklikler yaptığın anda kaydedilir. Her şey bu bilgisayarda kalır.",
-                        "Änderungen werden sofort gespeichert. Alles bleibt auf diesem PC.",
-                        "Los cambios se guardan al momento. Todo se queda en este PC.",
-                        "변경 사항은 바로 저장돼요. 모든 설정은 이 PC에만 남아요.",
-                    ))),
+                    ),
             )
             .child(div().w_full().h(px(1.0)).bg(p.border));
 
@@ -86,6 +82,7 @@ impl Sweep {
                     .items_center()
                     .gap(px(5.0 * z))
                     .cursor_pointer()
+                    .hover(|s| s.shadow_xs())
                     .on_click(on)
                     .child(
                         div()
@@ -93,10 +90,22 @@ impl Sweep {
                             .rounded_full()
                             .border_2()
                             .border_color(if selected { p.accent } else { Hsla { a: 0.0, ..p.border } })
+                            .when(selected && p.fx, |d| {
+                                d.shadow(vec![
+                                    BoxShadow::new(px(0.), px(0.), Hsla { a: 0.55, ..swatch_color }).blur_radius(px(10.0 * z)),
+                                ])
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().size(px(20.0 * z)).rounded_full().bg(swatch_color)),
+                            .child(
+                                div()
+                                    .size(px(20.0 * z))
+                                    .rounded_full()
+                                    .bg(swatch_color)
+                                    .border_1()
+                                    .border_color(Hsla { l: 1.0, a: 0.35, ..swatch_color }),
+                            ),
                     )
                     .child(
                         div()
@@ -117,14 +126,85 @@ impl Sweep {
                             .text_color(p.text)
                             .child(t("Accent colour", "Vurgu rengi", "Akzentfarbe", "Color de acento", "강조 색")),
                     )
-                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(t(
-                        "Used for buttons, bars and highlights.",
-                        "Düğmelerde, çubuklarda ve vurgularda kullanılır.",
-                        "Wird für Knöpfe, Balken und Markierungen verwendet.",
-                        "Se usa en botones, barras y resaltados.",
-                        "버튼, 막대, 강조 표시에 사용돼요.",
-                    )))
                     .child(swatches),
+            )
+            .child(div().w_full().h(px(1.0)).bg(p.border));
+
+        // visual effects: the one switch for machines short on memory
+        let fx_on = !self.settings.reduced;
+        let on_fx = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.settings.reduced = !this.settings.reduced;
+            this.settings_changed(cx);
+        });
+        let fx_track = h_flex()
+            .id(ElementId::Name("rs-fx-toggle".into()))
+            .relative()
+            .cursor_pointer()
+            .w(px(44.0 * z))
+            .h(px(24.0 * z))
+            .rounded_full()
+            .bg(if fx_on {
+                linear_gradient(
+                    180.,
+                    linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                    linear_color_stop(p.accent, 1.0),
+                )
+            } else {
+                linear_gradient(180., linear_color_stop(p.tile_bg, 0.), linear_color_stop(p.tile_bg, 1.))
+            })
+            .border_1()
+            .border_color(if fx_on { Hsla { a: 0.55, ..p.accent } } else { p.border })
+            .when(fx_on && p.fx, |d| {
+                d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.40, ..p.accent }).blur_radius(px(8.0 * z))])
+            })
+            .on_click(on_fx);
+        let fx_knob = div()
+            .absolute()
+            .top(px(3.0 * z))
+            .size(px(16.0 * z))
+            .rounded_full()
+            .bg(if fx_on { p.accent_text } else { p.text_secondary });
+        let fx_knob: AnyElement = if p.fx {
+            fx_knob.with_animation(ElementId::Name(format!("rs-sw-fx-{fx_on}").into()), Animation::new(Duration::from_millis(170)), move |el, d| {
+                let x = if fx_on { 4.0 + d * 20.0 } else { 24.0 - d * 20.0 };
+                el.left(px(x * z))
+            })
+            .into_any_element()
+        } else {
+            fx_knob.left(px((if fx_on { 24.0 } else { 4.0 }) * z)).into_any_element()
+        };
+        let fx_state = if fx_on {
+            t("On", "Açık", "Ein", "Activado", "켜짐")
+        } else {
+            t("Off", "Kapalı", "Aus", "Desactivado", "꺼짐")
+        };
+        card = card
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(10.0 * z))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap(px(1.0 * z))
+                            .child(
+                                div()
+                                    .text_size(px(14.0 * z))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(t("Visual effects", "Görsel efektler", "Visuelle Effekte", "Efectos visuales", "시각 효과")),
+                            )
+                            .child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(t(
+                                "Glows, shadows and motion. Turn off on PCs short on memory.",
+                                "Parlamalar, gölgeler ve hareket. Belleği düşük PC'lerde kapat.",
+                                "Glühen, Schatten und Bewegung. Auf PCs mit wenig Speicher ausschalten.",
+                                "Brillos, sombras y movimiento. Desactívalo en PCs con poca memoria.",
+                                "빛, 그림자, 움직임. 메모리가 부족한 PC에서는 꺼 두세요.",
+                            ))),
+                    )
+                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(fx_state))
+                    .child(fx_track.child(fx_knob)),
             )
             .child(div().w_full().h(px(1.0)).bg(p.border));
 
@@ -134,20 +214,44 @@ impl Sweep {
             this.settings.admin_scan = !this.settings.admin_scan;
             this.settings_changed(cx);
         });
-        let switch = h_flex()
+        let switch_track = h_flex()
             .id(ElementId::Name("rs-admin-scan".into()))
+            .relative()
             .cursor_pointer()
             .w(px(44.0 * z))
             .h(px(24.0 * z))
-            .px(px(3.0 * z))
-            .items_center()
             .rounded_full()
-            .bg(if admin { p.accent } else { p.tile_bg })
+            .bg(if admin {
+                linear_gradient(
+                    180.,
+                    linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                    linear_color_stop(p.accent, 1.0),
+                )
+            } else {
+                linear_gradient(180., linear_color_stop(p.tile_bg, 0.), linear_color_stop(p.tile_bg, 1.))
+            })
             .border_1()
-            .border_color(if admin { p.accent } else { p.border })
-            .when(admin, |d| d.justify_end())
-            .child(div().size(px(16.0 * z)).rounded_full().bg(if admin { p.accent_text } else { p.text_secondary }))
+            .border_color(if admin { Hsla { a: 0.55, ..p.accent } } else { p.border })
+            .when(admin && p.fx, |d| {
+                d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.40, ..p.accent }).blur_radius(px(8.0 * z))])
+            })
             .on_click(on_toggle);
+        let admin_knob = div()
+            .absolute()
+            .top(px(3.0 * z))
+            .size(px(16.0 * z))
+            .rounded_full()
+            .bg(if admin { p.accent_text } else { p.text_secondary });
+        let admin_knob: AnyElement = if p.fx {
+            admin_knob.with_animation(ElementId::Name(format!("rs-sw-admin-{admin}").into()), Animation::new(Duration::from_millis(170)), move |el, d| {
+                let x = if admin { 4.0 + d * 20.0 } else { 24.0 - d * 20.0 };
+                el.left(px(x * z))
+            })
+            .into_any_element()
+        } else {
+            admin_knob.left(px((if admin { 24.0 } else { 4.0 }) * z)).into_any_element()
+        };
+        let switch = switch_track.child(admin_knob);
         let state = if admin {
             t("On", "Açık", "Ein", "Activado", "켜짐")
         } else {
@@ -173,32 +277,18 @@ impl Sweep {
                         .child(switch),
                 )
                 .child(para(t(
-                    "When on, Usage reads the drive's file table directly, so a whole drive lists in seconds instead of minutes.",
-                    "Açıkken Kullanım, sürücünün dosya tablosunu doğrudan okur; böylece bütün bir sürücü dakikalar yerine saniyeler içinde listelenir.",
-                    "Wenn eingeschaltet, liest Speicherbelegung die Dateitabelle des Laufwerks direkt, sodass ein ganzes Laufwerk in Sekunden statt Minuten aufgelistet ist.",
-                    "Cuando está activado, Uso lee directamente la tabla de archivos de la unidad, así que toda una unidad se lista en segundos en vez de minutos.",
-                    "켜면 사용량이 드라이브의 파일 테이블을 직접 읽어서, 드라이브 전체가 몇 분이 아니라 몇 초 만에 나열돼요.",
+                    "Reads file names and sizes only. Changes nothing and deletes nothing.",
+                    "Yalnızca dosya adlarını ve boyutlarını okur. Hiçbir şeyi değiştirmez, silmez.",
+                    "Liest nur Datei- und Ordnernamen sowie Größen. Ändert nichts und löscht nichts.",
+                    "Solo lee nombres y tamaños. No cambia nada ni borra nada.",
+                    "파일 이름과 크기만 읽어요. 아무것도 바꾸거나 삭제하지 않아요.",
                 )))
                 .child(para(t(
-                    "Windows shows a permission prompt each time a drive is scanned this way. Choose No and the normal scan runs instead.",
-                    "Bu şekilde her taramada Windows izin ister. Hayır'ı seçersen normal tarama çalışır.",
-                    "Windows fragt bei jedem so gestarteten Scan nach der Berechtigung. Wähle Nein, und der normale Scan läuft.",
-                    "Windows pide permiso cada vez que se analiza una unidad así. Elige No y se hace el análisis normal.",
-                    "이렇게 스캔할 때마다 Windows가 권한을 물어봐요. 아니요를 고르면 일반 스캔이 실행돼요.",
-                )))
-                .child(para(t(
-                    "The fast scan only reads file and folder names and sizes. It changes nothing on the drive and deletes nothing.",
-                    "Hızlı tarama yalnızca dosya ve klasör adlarını ve boyutlarını okur. Sürücüde hiçbir şeyi değiştirmez, hiçbir şeyi silmez.",
-                    "Der schnelle Scan liest nur Datei- und Ordnernamen sowie Größen. Er ändert nichts auf dem Laufwerk und löscht nichts.",
-                    "El análisis rápido solo lee nombres y tamaños de archivos y carpetas. No cambia nada en la unidad ni borra nada.",
-                    "빠른 스캔은 파일과 폴더의 이름과 크기만 읽어요. 드라이브의 무엇도 바꾸지 않고 아무것도 삭제하지 않아요.",
-                )))
-                .child(para(t(
-                    "Off by default. The normal scan never asks for administrator rights.",
-                    "Varsayılan olarak kapalı. Normal tarama hiçbir zaman yönetici izni istemez.",
-                    "Standardmäßig aus. Der normale Scan verlangt nie Administratorrechte.",
-                    "Desactivado por defecto. El análisis normal nunca pide permisos de administrador.",
-                    "기본값은 꺼짐이에요. 일반 스캔은 관리자 권한을 요청하지 않아요.",
+                    "Windows asks for permission on each scan. Off by default.",
+                    "Her taramada Windows izin ister. Varsayılan olarak kapalı.",
+                    "Windows fragt bei jedem Scan nach der Berechtigung. Standardmäßig aus.",
+                    "Windows pide permiso en cada análisis. Desactivado por defecto.",
+                    "스캔할 때마다 Windows가 권한을 물어봐요. 기본값은 꺼짐.",
                 ))),
         );
 

@@ -13,11 +13,13 @@ impl Sweep {
             .min_h(px(0.0))
             .w_full()
             .rounded(px(12.0))
-            .bg(p.card_bg)
+            .bg(card_bg(p))
             .border_1()
             .border_color(p.border)
             .overflow_hidden()
-            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
+            .relative()
+            .shadow(card_shadow(p, true, z))
+            .when(p.glass, |d| d.child(Self::glass_edge(p)));
         card = card.child(
             h_flex()
                 .w_full()
@@ -43,11 +45,11 @@ impl Sweep {
                                 .text_size(px(11.5 * z))
                                 .text_color(p.text_secondary)
                                 .child(t(
-                                    "Over 50 MB in your folder, largest first. Nothing here is deleted.",
-                                    "Klasöründe 50 MB üzeri dosyalar, en büyükten başlayarak. Burada hiçbir şey silinmez.",
-                                    "Über 50 MB in deinem Ordner, größte zuerst. Hier wird nichts gelöscht.",
-                                    "Más de 50 MB en tu carpeta, los más grandes primero. Aquí no se borra nada.",
-                                    "내 폴더에서 50MB 넘는 파일을 큰 순서로 보여줘요. 여기서는 아무것도 삭제하지 않아요.",
+                                    "Files over 50 MB. Nothing here is deleted.",
+                                    "50 MB üzeri dosyalar. Burada hiçbir şey silinmez.",
+                                    "Dateien über 50 MB. Hier wird nichts gelöscht.",
+                                    "Archivos de más de 50 MB. Aquí no se borra nada.",
+                                    "50MB 넘는 파일. 여기서는 아무것도 삭제하지 않아요.",
                                 )),
                         ),
                 )
@@ -62,18 +64,22 @@ impl Sweep {
                     on_again,
                 )),
         );
-        let msg_box = |msg: String| -> AnyElement {
-            v_flex()
+        let msg_box = |msg: String, wipe: bool| -> AnyElement {
+            let mut b = v_flex()
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
                 .px(px(16.0 * z))
                 .py(px(12.0 * z))
-                .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg))
-                .into_any_element()
+                .gap(px(8.0 * z))
+                .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg));
+            if wipe {
+                b = b.child(sweep_line(p));
+            }
+            b.into_any_element()
         };
         let body: AnyElement = match &self.large {
-            None => msg_box(t("Looking for large files…", "Büyük dosyalar aranıyor…", "Große Dateien werden gesucht…", "Buscando archivos grandes…", "큰 파일을 찾고 있어요…").to_string()),
+            None => msg_box(t("Looking for large files…", "Büyük dosyalar aranıyor…", "Große Dateien werden gesucht…", "Buscando archivos grandes…", "큰 파일을 찾고 있어요…").to_string(), true),
             Some(r) if r.files.is_empty() => {
                 let msg = if r.partial {
                     t(
@@ -92,7 +98,7 @@ impl Sweep {
                         "내 폴더에 50MB 넘는 파일이 없어요.",
                     )
                 };
-                msg_box(msg.to_string())
+                msg_box(msg.to_string(), false)
             }
             Some(r) => {
                 let mut head = h_flex()
@@ -124,10 +130,10 @@ impl Sweep {
                     );
                 }
                 let mut rows: Vec<AnyElement> = Vec::new();
-                for lf in &r.files {
+                for (idx, lf) in r.files.iter().enumerate() {
                     let name = lf.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     let folder = lf.path.parent().map(|d| d.display().to_string()).unwrap_or_default();
-                    rows.push(
+                    rows.push(stagger(p, idx, 
                         h_flex()
                             .w_full()
                             .items_center()
@@ -137,6 +143,15 @@ impl Sweep {
                             .min_h(px(32.0 * z))
                             .rounded(px(6.0))
                             .bg(p.tile_bg)
+                            .hover(|s| s.bg(p.hover).shadow_xs())
+                            .child(
+                                div()
+                                    .w(px(20.0 * z))
+                                    .font_features(tnum())
+                                    .text_size(px(10.5 * z))
+                                    .text_color(Hsla { a: 0.65, ..p.accent })
+                                    .child(format!("{:02}", idx + 1)),
+                            )
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -151,12 +166,12 @@ impl Sweep {
                                     .flex()
                                     .justify_end()
                                     .text_size(px(12.0 * z))
+                                    .font_features(tnum())
                                     .text_color(p.text_secondary)
                                     .whitespace_nowrap()
                                     .child(human(lf.bytes)),
                             )
-                            .into_any_element(),
-                    );
+                            ));
                 }
                 v_flex()
                     .flex_1()

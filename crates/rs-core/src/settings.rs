@@ -20,6 +20,8 @@ pub struct Settings {
     pub accent: Option<String>,
     /// Use the administrator fast scan for Usage when Windows grants it. Off unless picked.
     pub admin_scan: bool,
+    /// Plain look: no glows, shadows or motion, for machines short on memory. Off unless picked.
+    pub reduced: bool,
 }
 
 impl Settings {

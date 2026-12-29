@@ -91,11 +91,11 @@ impl Sweep {
         let p = self.p;
         let title = t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량");
         let subtitle = t(
-            "The size of every folder on a drive, largest first. Nothing here is deleted.",
-            "Bir sürücüdeki her klasörün boyutu, en büyükten başlayarak. Burada hiçbir şey silinmez.",
-            "Die Größe jedes Ordners auf einem Laufwerk, größte zuerst. Hier wird nichts gelöscht.",
-            "El tamaño de cada carpeta de una unidad, las más grandes primero. Aquí no se borra nada.",
-            "드라이브에 있는 모든 폴더의 크기를 큰 순서로 보여줘요. 여기서는 아무것도 삭제하지 않아요.",
+            "Where the space on a drive went.",
+            "Bir sürücüdeki alanın nereye gittiği.",
+            "Wohin der Platz auf einem Laufwerk ging.",
+            "Adónde fue el espacio de una unidad.",
+            "드라이브 공간이 어디로 갔는지.",
         );
         // one card for the whole page: header, drive tiles, then whatever the drive is doing
         let mut top = v_flex()
@@ -103,12 +103,13 @@ impl Sweep {
             .min_h(px(0.0))
             .w_full()
             .rounded(px(12.0))
-            .bg(p.card_bg)
+            .bg(card_bg(p))
             .border_1()
             .border_color(p.border)
             .overflow_hidden()
             .relative()
-            .when(p.glass, |d| d.shadow_lg().child(Self::glass_edge(p)));
+            .shadow(card_shadow(p, true, z))
+            .when(p.glass, |d| d.child(Self::glass_edge(p)));
         let mut head = h_flex()
             .w_full()
             .items_center()
@@ -179,12 +180,25 @@ impl Sweep {
                         .rounded(px(8.0))
                         .bg(if selected { Hsla { a: 0.14, ..p.accent } } else { p.tile_bg })
                         .border_1()
-                        .border_color(if selected { p.accent } else { p.border })
+                        .border_color(if selected { Hsla { a: 0.65, ..p.accent } } else { p.border })
+                        .when(selected && p.fx, |d| {
+                            d.shadow(vec![
+                                BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., 0.25)),
+                                BoxShadow::new(px(0.), px(2.0 * z), Hsla { a: 0.30, ..p.accent }).blur_radius(px(10.0 * z)),
+                            ])
+                        })
                         .cursor_pointer()
-                        .hover(|s| s.border_color(p.text_secondary))
+                        .hover(|s| s.border_color(Hsla { a: 0.5, ..p.accent }).shadow_xs())
                         .on_click(on)
                         .child(div().text_size(px(13.5 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(d.name.clone()))
-                        .child(div().text_size(px(10.5 * z)).text_color(p.text_secondary).whitespace_nowrap().child(i18n::drive_space(&human(d.free), &human(d.total)))),
+                        .child(
+                            div()
+                                .text_size(px(10.5 * z))
+                                .font_features(tnum())
+                                .text_color(p.text_secondary)
+                                .whitespace_nowrap()
+                                .child(i18n::drive_space(&human(d.free), &human(d.total))),
+                        ),
                 );
             }
             top = top.child(chips);
@@ -197,8 +211,10 @@ impl Sweep {
                 .w_full()
                 .items_center()
                 .justify_center()
+                .gap(px(8.0 * z))
                 .px(px(16.0 * z))
                 .py(px(24.0 * z))
+                .child(icon(ICON_SPARKLES, 22.0 * z, Hsla { a: 0.55, ..p.accent }))
                 .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg))
                 .into_any_element()
         };
@@ -230,7 +246,14 @@ impl Sweep {
                         .px(px(16.0 * z))
                         .pt(px(10.0 * z))
                         .gap(px(6.0 * z))
-                        .child(div().text_size(px(12.5 * z)).text_color(p.text_secondary).child(i18n::usage_reading(folders, files)));
+                        .child(
+                            div()
+                                .text_size(px(12.5 * z))
+                                .font_features(tnum())
+                                .text_color(p.text_secondary)
+                                .child(i18n::usage_reading(folders, files)),
+                        )
+                        .child(sweep_line(p));
                     let preview = v.progress.preview();
                     if preview.is_empty() {
                         col = col.child(div().flex_1());
@@ -267,7 +290,18 @@ impl Sweep {
                                                     .rounded(px(2.0))
                                                     .bg(Hsla { a: 0.08, ..p.text })
                                                     .overflow_hidden()
-                                                    .child(div().h_full().w(relative(share)).bg(p.accent)),
+                                                    .child(
+                                                        div()
+                                                            .h_full()
+                                                            .w(relative(share))
+                                                            .rounded(px(2.0))
+                                                            .bg(linear_gradient(
+                                                                90.,
+                                                                linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                                                                linear_color_stop(p.accent, 1.0),
+                                                            ))
+                                                            .shadow(vec![BoxShadow::new(px(0.), px(0.), Hsla { a: 0.45, ..p.accent }).blur_radius(px(6.0 * z))]),
+                                                    ),
                                             ),
                                     )
                                     .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).whitespace_nowrap().child(human(*bytes)))
@@ -331,7 +365,7 @@ impl Sweep {
                             .w_full()
                             .items_end()
                             .gap(px(8.0 * z))
-                            .child(div().text_size(px(26.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(human(node.bytes)))
+                            .child(div().text_size(px(26.0 * z)).font_weight(FontWeight::SEMIBOLD).font_features(tnum()).text_color(p.text).child(human(node.bytes)))
                             .child(
                                 div()
                                     .pb(px(4.0 * z))
@@ -369,7 +403,7 @@ impl Sweep {
                             .rounded(px(6.0))
                             .bg(p.tile_bg)
                             .cursor_pointer()
-                            .hover(|s| s.bg(p.hover))
+                            .hover(|s| s.bg(p.hover).shadow_xs())
                             .on_click(on)
                             .child(
                                 v_flex()
@@ -384,12 +418,31 @@ impl Sweep {
                                             .rounded(px(2.0))
                                             .bg(Hsla { a: 0.08, ..p.text })
                                             .overflow_hidden()
-                                            .child(div().h_full().w(relative(share)).bg(p.accent)),
+                                            .child({
+                                                let fill = div()
+                                                    .h_full()
+                                                    .rounded(px(2.0))
+                                                    .bg(linear_gradient(
+                                                        90.,
+                                                        linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                                                        linear_color_stop(p.accent, 1.0),
+                                                    ))
+                                                    .shadow(vec![BoxShadow::new(px(0.), px(0.), Hsla { a: 0.45, ..p.accent }).blur_radius(px(6.0 * z))]);
+                                                if p.fx {
+                                                    fill.with_animation(("rs-ubar", n.frn), Animation::new(Duration::from_millis(380)), move |el, d| {
+                                                        el.w(relative(share * d.clamp(0.0, 1.0)))
+                                                    })
+                                                    .into_any_element()
+                                                } else {
+                                                    fill.w(relative(share)).into_any_element()
+                                                }
+                                            }),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_size(px(12.5 * z))
+                                    .font_features(tnum())
                                     .text_color(p.text_secondary)
                                     .whitespace_nowrap()
                                     .child(format!("{}  {pct}%", human(n.bytes))),
