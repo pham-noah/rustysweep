@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::checkbox::Checkbox;
@@ -51,6 +52,24 @@ struct Summary {
     free_now: Option<u64>,
 }
 
+/// Live numbers while a clean runs. The background thread writes them for every file it
+/// removes; the window reads them on each redraw to draw the progress bar.
+#[derive(Default)]
+struct CleanProgress {
+    /// Bytes freed since the clean started, and files removed.
+    freed: AtomicU64,
+    files: AtomicU64,
+    /// Bytes the scan expects from every item that is finished, and from the one being cleaned.
+    done_est: AtomicU64,
+    item_est: AtomicU64,
+    /// Bytes actually freed from the item being cleaned.
+    item_freed: AtomicU64,
+    /// Bytes the scan expected from all of them.
+    total_est: AtomicU64,
+    /// Index of the item being cleaned.
+    item: AtomicUsize,
+}
+
 /// One line of the list: a program's caches (in the simple view several cache folders of one
 /// program are one line) or one advanced row.
 struct Row {
@@ -90,6 +109,12 @@ pub struct Sweep {
     advanced: bool,
     confirming: bool,
     cleaning: bool,
+    /// Where the clean that is running adds up its progress; read by the hero's progress bar.
+    progress: Arc<CleanProgress>,
+    /// Titles of the items being cleaned, in the order the clean goes through them.
+    cleaning_titles: Vec<String>,
+    /// Files the scan counted in the items being cleaned, for `1,234 of 56,789 files`.
+    cleaning_files_total: u64,
     outcome: Option<Summary>,
     error: Option<String>,
     /// The caches the person asked never to clean, remembered in `%APPDATA%\rustysweep\settings.json`.
@@ -395,6 +420,9 @@ impl Sweep {
             advanced: false,
             confirming: false,
             cleaning: false,
+            progress: Arc::new(CleanProgress::default()),
+            cleaning_titles: Vec::new(),
+            cleaning_files_total: 0,
             outcome: None,
             error: None,
             settings,
@@ -625,7 +653,13 @@ impl Sweep {
         self.confirming = false;
         self.cleaning = true;
         self.outcome = None;
+        let progress = Arc::new(CleanProgress::default());
+        progress.total_est.store(founds.iter().map(|f| f.bytes).sum(), Ordering::Relaxed);
+        self.progress = progress.clone();
+        self.cleaning_titles = founds.iter().map(|f| i18n::item_title(&f.item.title)).collect();
+        self.cleaning_files_total = founds.iter().map(|f| f.files).sum();
         cx.notify();
+        self.poll_clean(cx);
         cx.spawn(async move |this, cx| {
             let summary = cx
                 .background_executor()
@@ -633,8 +667,21 @@ impl Sweep {
                     let roots = Roots::from_env();
                     let mut file_log = rs_core::log::Log::open(&log).ok();
                     let mut s = Summary { freed: 0, removed_files: 0, skipped: 0, refused: Vec::new(), log: log.clone(), free_now: None };
-                    for f in &founds {
-                        let out = clean::clean(f, &roots, &rs_core::scan::RealProbe, file_log.as_mut());
+                    let mut done_est = 0u64;
+                    for (i, f) in founds.iter().enumerate() {
+                        progress.item.store(i, Ordering::Relaxed);
+                        progress.done_est.store(done_est, Ordering::Relaxed);
+                        progress.item_est.store(f.bytes, Ordering::Relaxed);
+                        progress.item_freed.store(0, Ordering::Relaxed);
+                        let before_freed = s.freed;
+                        let before_files = s.removed_files;
+                        let live = progress.clone();
+                        let out = clean::clean_with(f, &roots, &rs_core::scan::RealProbe, file_log.as_mut(), &mut |o: &clean::Outcome| {
+                            live.item_freed.store(o.freed, Ordering::Relaxed);
+                            live.freed.store(before_freed + o.freed, Ordering::Relaxed);
+                            live.files.store(before_files + o.removed_files, Ordering::Relaxed);
+                        });
+                        done_est += f.bytes;
                         if let Some(r) = out.refused {
                             s.refused.push(r);
                         }
@@ -652,6 +699,28 @@ impl Sweep {
                 this.checked.clear();
                 this.begin_scan(cx);
             });
+        })
+        .detach();
+    }
+
+    /// Redraws the window while a clean runs, so the progress bar moves with the background
+    /// thread's numbers. The loop ends when the clean sets `cleaning` back to false.
+    fn poll_clean(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                let Ok(still) = this.update(cx, |this, cx| {
+                    if this.cleaning {
+                        cx.notify();
+                    }
+                    this.cleaning
+                }) else {
+                    break;
+                };
+                if !still {
+                    break;
+                }
+            }
         })
         .detach();
     }
@@ -982,6 +1051,13 @@ impl Sweep {
         let picked = self.selected_founds();
         let picked_bytes: u64 = picked.iter().map(|f| f.bytes).sum();
         let picked_files: u64 = picked.iter().map(|f| f.files).sum();
+        // while a clean runs, the big number counts what has been freed so far
+        let headline_bytes = if self.cleaning { self.progress.freed.load(Ordering::Relaxed) } else { picked_bytes };
+        let headline_tail = if self.cleaning {
+            t("freed so far", "şimdiye kadar boşaltıldı", "bisher freigegeben", "liberados hasta ahora", "지금까지 확보")
+        } else {
+            t("can be freed", "boşaltılabilir", "können freigegeben werden", "se pueden liberar", "확보 가능")
+        };
 
         // nothing to clean right now: a short, kind answer, not an empty table. In the simple view
         // "nothing" also covers "only the caches that are left out are non-empty".
@@ -1063,14 +1139,14 @@ impl Sweep {
                                             .text_size(px(34.0 * z))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.text)
-                                            .child(human(picked_bytes)),
+                                            .child(human(headline_bytes)),
                                     )
                                     .child(
                                         div()
                                             .pb(px(4.0 * z))
                                             .text_size(px(14.0 * z))
                                             .text_color(p.text_secondary)
-                                            .child(t("can be freed", "boşaltılabilir", "können freigegeben werden", "se pueden liberar", "확보 가능")),
+                                            .child(headline_tail),
                                     ),
                             )
                             .child(
@@ -1105,6 +1181,39 @@ impl Sweep {
                             )),
                     ),
             );
+
+        // the clean that is running: which item it is on, how many files it has removed and a
+        // bar that fills as the scan's estimate is worked off
+        if self.cleaning {
+            let pr = &self.progress;
+            let total_est = pr.total_est.load(Ordering::Relaxed).max(1);
+            let done_est = pr.done_est.load(Ordering::Relaxed);
+            let item_est = pr.item_est.load(Ordering::Relaxed);
+            let item_freed = pr.item_freed.load(Ordering::Relaxed);
+            let fraction = ((done_est + item_freed.min(item_est)) as f32 / total_est as f32).clamp(0.0, 1.0);
+            let title = self.cleaning_titles.get(pr.item.load(Ordering::Relaxed)).cloned().unwrap_or_default();
+            let files_done = pr.files.load(Ordering::Relaxed).min(self.cleaning_files_total);
+            let mut track = h_flex().w_full().h(px(8.0 * z)).rounded(px(4.0)).overflow_hidden().bg(Hsla { a: 0.10, ..p.text });
+            if fraction > 0.0 {
+                track = track.child(div().h_full().w(relative(fraction)).bg(p.accent));
+            }
+            body = body
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.0 * z))
+                        .child(div().text_size(px(12.5 * z)).text_color(p.text_secondary).child(title))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_size(px(11.5 * z))
+                                .text_color(p.text_tertiary)
+                                .child(i18n::cleaning_files(files_done, self.cleaning_files_total)),
+                        ),
+                )
+                .child(track);
+        }
 
         // the scan ran out of time: say so plainly
         let partial = self.scan.as_ref().is_some_and(|r| r.partial);

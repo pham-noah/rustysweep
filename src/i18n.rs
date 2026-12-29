@@ -284,6 +284,19 @@ pub fn pools(paged: &str, nonpaged: &str) -> String {
     }
 }
 
+/// `1,234 of 56,789 files`: how far the clean that is running has come.
+pub fn cleaning_files(done: u64, total: u64) -> String {
+    let a = commas(done);
+    let b = commas(total);
+    match lang() {
+        Lang::En => format!("{a} of {b} files"),
+        Lang::Tr => format!("{b} dosyadan {a}"),
+        Lang::De => format!("{a} von {b} Dateien"),
+        Lang::Es => format!("{a} de {b} archivos"),
+        Lang::Ko => format!("파일 {b}개 중 {a}개"),
+    }
+}
+
 /// The mark on a program that has asked for `Up 1.2 GB` more since the page was opened.
 pub fn growth_chip(delta: &str) -> String {
     match lang() {
@@ -396,6 +409,22 @@ mod tests {
             assert!(startup_count(13, 19).contains("13") && startup_count(13, 19).contains("19"), "{tag}: numbers kept");
             assert!(growth_chip("1.2 GB").contains("1.2 GB"), "{tag}: size kept");
         }
+        set_language(None);
+    }
+
+    #[test]
+    fn the_cleaning_progress_sentence_keeps_both_numbers_in_every_language() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        set_language(Some("en"));
+        assert_eq!(cleaning_files(1234, 56789), "1,234 of 56,789 files");
+        set_language(Some("tr"));
+        assert_eq!(cleaning_files(1234, 56789), "56.789 dosyadan 1.234");
+        set_language(Some("de"));
+        assert_eq!(cleaning_files(1234, 56789), "1.234 von 56.789 Dateien");
+        set_language(Some("es"));
+        assert_eq!(cleaning_files(1234, 56789), "1,234 de 56,789 archivos");
+        set_language(Some("ko"));
+        assert_eq!(cleaning_files(1234, 56789), "파일 56,789개 중 1,234개");
         set_language(None);
     }
 }

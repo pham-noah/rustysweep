@@ -320,6 +320,45 @@ fn a_full_clean_removes_every_cache_file_and_leaves_sensitive_files_byte_identic
 }
 
 #[test]
+fn a_clean_reports_its_progress_as_it_goes_and_the_last_step_matches_the_outcome() {
+    let f = Fixture::new("progress");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let brave_item = find(&items, "chromium:").clone();
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let found = report.found.iter().find(|x| x.item.id == brave_item.id).unwrap();
+
+    let mut steps: Vec<(u64, u64, u64)> = Vec::new();
+    let out = clean::clean_with(found, &roots, &NeverOpen, None, &mut |o| {
+        steps.push((o.freed, o.removed_files, o.removed_dirs));
+    });
+
+    assert_eq!(out.freed, 347);
+    assert_eq!(out.removed_files, 4);
+    assert!(steps.len() >= 4, "one step for every file at least: {steps:?}");
+    assert!(steps.windows(2).all(|w| w[1].0 >= w[0].0 && w[1].1 >= w[0].1 && w[1].2 >= w[0].2), "progress only moves forward: {steps:?}");
+    assert_eq!(steps.last(), Some(&(out.freed, out.removed_files, out.removed_dirs)), "the last step is the result");
+}
+
+#[test]
+fn a_clean_that_is_refused_reports_no_steps() {
+    let f = Fixture::new("progress-refused");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let brave_item = find(&items, "chromium:").clone();
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    // a folder the safety check refuses: the roots folder is not a cache leaf
+    let mut found = report.found.iter().find(|x| x.item.id == brave_item.id).unwrap().clone();
+    found.item.dirs = vec![roots.local_app_data.clone()];
+    let mut steps = 0usize;
+    let out = clean::clean_with(&found, &roots, &NeverOpen, None, &mut |_| steps += 1);
+    assert!(out.refused.is_some(), "the roots folder is refused");
+    assert_eq!(steps, 0, "a refused item reports nothing");
+}
+
+#[test]
 fn a_file_open_without_sharing_stops_only_itself_and_is_reported() {
     if !cfg!(windows) {
         return;

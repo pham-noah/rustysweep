@@ -113,8 +113,11 @@ translucent material has no backdrop behind it in a window-only capture.
 
 One number, one button. The big figure is what can be freed right now; **Free up space** asks to
 confirm the amount and then frees it. Under it the line counts what was looked at and how long the
-scan took. **Recommended** shows what the button will clean, grouped by kind with the small things
-folded into one line; **All items** shows every cache the scan found, each with its own box.
+scan took. While a clean runs, the figure counts what has been freed so far, a bar fills as the
+scan's estimate is worked off, and the line above the bar names the cache being cleaned and how
+many files have gone. **Recommended** shows what the button will clean, grouped by kind with the
+small things folded into one line; **All items** shows every cache the scan found, each with its
+own box.
 
 Programs are named the way a person names them (Steam, NVIDIA App, Epic Games, Discord), an open
 app is described as open with the amount closing it would free, and the result says how much was

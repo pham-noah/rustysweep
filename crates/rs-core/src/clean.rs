@@ -72,7 +72,13 @@ impl Leave {
 
 /// Cleans one item: every cache folder of it should have been checked by the caller's scan. The
 /// probe is asked again here, right before anything is deleted.
-pub fn clean(found: &Found, roots: &Roots, probe: &dyn OpenProbe, mut log: Option<&mut Log>) -> Outcome {
+pub fn clean(found: &Found, roots: &Roots, probe: &dyn OpenProbe, log: Option<&mut Log>) -> Outcome {
+    clean_with(found, roots, probe, log, &mut |_| {})
+}
+
+/// Same as `clean`, calling `step` with the running totals after every entry it removes or
+/// leaves, so a window can show how far along the clean is.
+pub fn clean_with(found: &Found, roots: &Roots, probe: &dyn OpenProbe, mut log: Option<&mut Log>, step: &mut dyn FnMut(&Outcome)) -> Outcome {
     let mut out = Outcome::default();
     // The scan's `running` answer is not trusted here: a program opened after the scan must keep
     // its cache, and one closed since the scan may be cleaned.
@@ -103,8 +109,9 @@ pub fn clean(found: &Found, roots: &Roots, probe: &dyn OpenProbe, mut log: Optio
         if !d.is_dir() {
             continue;
         }
-        clear_dir(d, &mut out, &mut log, &leave);
+        clear_dir(d, &mut out, &mut log, &leave, step);
     }
+    step(&out);
 
     if let Some(l) = log.as_deref_mut() {
         l.note(&format!(
@@ -120,7 +127,7 @@ pub fn clean(found: &Found, roots: &Roots, probe: &dyn OpenProbe, mut log: Optio
 }
 
 /// Clears what may go inside `dir`, returns whether anything in it was left behind.
-fn clear_dir(dir: &Path, out: &mut Outcome, log: &mut Option<&mut Log>, leave: &Leave) -> bool {
+fn clear_dir(dir: &Path, out: &mut Outcome, log: &mut Option<&mut Log>, leave: &Leave, step: &mut dyn FnMut(&Outcome)) -> bool {
     let mut left = false;
     let Ok(rd) = fs::read_dir(dir) else {
         out.skipped.push(Skipped { path: dir.to_path_buf(), why: "cannot be read".into() });
@@ -128,54 +135,57 @@ fn clear_dir(dir: &Path, out: &mut Outcome, log: &mut Option<&mut Log>, leave: &
     };
     for e in rd.flatten() {
         let p = e.path();
-        if platform::is_reparse(&p) {
-            out.skipped.push(Skipped { path: p, why: "a link, not followed".into() });
-            left = true;
-            continue;
-        }
-        let Ok(md) = fs::symlink_metadata(&p) else {
-            out.skipped.push(Skipped { path: p, why: "cannot be read".into() });
-            left = true;
-            continue;
-        };
-        if md.is_dir() {
-            if leave.kept_dir(&e.file_name()) {
+        'entry: {
+            if platform::is_reparse(&p) {
+                out.skipped.push(Skipped { path: p, why: "a link, not followed".into() });
                 left = true;
-                continue;
+                break 'entry;
             }
-            // A folder goes only when nothing was left inside it (a newer file, a link, a file
-            // that could not be deleted): its newest file decides it, not its own date.
-            if clear_dir(&p, out, log, leave) {
+            let Ok(md) = fs::symlink_metadata(&p) else {
+                out.skipped.push(Skipped { path: p, why: "cannot be read".into() });
                 left = true;
-                continue;
-            }
-            match fs::remove_dir(&p) {
-                Ok(()) => out.removed_dirs += 1,
-                Err(e) => {
+                break 'entry;
+            };
+            if md.is_dir() {
+                if leave.kept_dir(&e.file_name()) {
                     left = true;
-                    out.skipped.push(Skipped { path: p, why: format!("could not be removed: {e}") });
+                    break 'entry;
                 }
-            }
-        } else {
-            if leave.too_new(&md) {
-                left = true;
-                continue;
-            }
-            let size = md.len();
-            match fs::remove_file(&p) {
-                Ok(()) => {
-                    out.freed += size;
-                    out.removed_files += 1;
-                    if let Some(l) = log.as_deref_mut() {
-                        l.deleted(&p);
+                // A folder goes only when nothing was left inside it (a newer file, a link, a file
+                // that could not be deleted): its newest file decides it, not its own date.
+                if clear_dir(&p, out, log, leave, step) {
+                    left = true;
+                    break 'entry;
+                }
+                match fs::remove_dir(&p) {
+                    Ok(()) => out.removed_dirs += 1,
+                    Err(e) => {
+                        left = true;
+                        out.skipped.push(Skipped { path: p, why: format!("could not be removed: {e}") });
                     }
                 }
-                Err(e) => {
+            } else {
+                if leave.too_new(&md) {
                     left = true;
-                    out.skipped.push(Skipped { path: p, why: format!("could not be removed: {e}") });
+                    break 'entry;
+                }
+                let size = md.len();
+                match fs::remove_file(&p) {
+                    Ok(()) => {
+                        out.freed += size;
+                        out.removed_files += 1;
+                        if let Some(l) = log.as_deref_mut() {
+                            l.deleted(&p);
+                        }
+                    }
+                    Err(e) => {
+                        left = true;
+                        out.skipped.push(Skipped { path: p, why: format!("could not be removed: {e}") });
+                    }
                 }
             }
         }
+        step(out);
     }
     left
 }
