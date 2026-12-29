@@ -28,6 +28,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cache::{self, DirNumbers, ItemRecord, SizeCache};
+use crate::usage::{Progress, Usage, UsageNode};
 use crate::usn::Gate;
 use crate::{discover::Item, platform, usn};
 
@@ -512,7 +513,7 @@ pub(crate) fn big_files(dirs: &[PathBuf], min_bytes: u64, budget: Duration, limi
         folders: AtomicU64::new(0),
         partial: AtomicBool::new(false),
     };
-    let n = worker_count(dirs.len());
+    let n = worker_count(usize::MAX);
     std::thread::scope(|scope| {
         for _ in 0..n {
             scope.spawn(|| {
@@ -595,6 +596,167 @@ fn big_walk(shared: &BigShared, min_bytes: u64, deadline: Instant) {
         let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
         q.active -= 1;
         for kid in kids {
+            q.jobs.push_back(kid);
+        }
+        shared.ready.notify_all();
+    }
+}
+
+/// One folder waiting to be walked for the usage tree, and which node it fills.
+struct UsageJob {
+    node: usize,
+    dir: PathBuf,
+    up: Option<Up>,
+}
+
+struct UsageQueue {
+    jobs: VecDeque<UsageJob>,
+    active: usize,
+    stop: bool,
+}
+
+struct UsageShared {
+    queue: Mutex<UsageQueue>,
+    ready: Condvar,
+    nodes: Mutex<Vec<UsageNode>>,
+    stopped: AtomicBool,
+}
+
+/// Walks `root` and returns every folder's size for `usage::Usage`, largest subfolders first.
+/// Same work queue, bulk listing and parent-handle opens as the scan; links are never followed
+/// (the listing leaves them out). `budget` and `cancel` stop it early and the tree read so far
+/// is returned, marked not complete.
+pub(crate) fn folder_usage(root: &Path, budget: Duration, progress: &Progress, cancel: &AtomicBool) -> Usage {
+    let deadline = Instant::now() + budget;
+    let root_node = UsageNode { parent: usize::MAX, name: root.to_string_lossy().to_string(), bytes: 0, own: 0, files: 0 };
+    let shared = UsageShared {
+        queue: Mutex::new(UsageQueue { jobs: VecDeque::from([UsageJob { node: 0, dir: root.to_path_buf(), up: None }]), active: 0, stop: false }),
+        ready: Condvar::new(),
+        nodes: Mutex::new(vec![root_node]),
+        stopped: AtomicBool::new(false),
+    };
+    let n = worker_count(usize::MAX);
+    std::thread::scope(|scope| {
+        for _ in 0..n {
+            scope.spawn(|| {
+                below_normal();
+                usage_walk(&shared, progress, cancel, deadline);
+            });
+        }
+    });
+    let stopped = shared.stopped.load(Ordering::Acquire);
+    let nodes = shared.nodes.into_inner().unwrap_or_else(|e| e.into_inner());
+    Usage::settle(nodes, !stopped)
+}
+
+fn usage_walk(shared: &UsageShared, progress: &Progress, cancel: &AtomicBool, deadline: Instant) {
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStringExt as _;
+    let mut entries: Vec<Entry> = Vec::with_capacity(512);
+    let mut kids: Vec<UsageJob> = Vec::new();
+    loop {
+        let job = {
+            let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if q.stop {
+                    return;
+                }
+                if let Some(j) = q.jobs.pop_front() {
+                    q.active += 1;
+                    break j;
+                }
+                if q.active == 0 {
+                    shared.ready.notify_all();
+                    return;
+                }
+                q = shared.ready.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            shared.stopped.store(true, Ordering::Release);
+            let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.stop = true;
+            q.jobs.clear();
+            q.active -= 1;
+            shared.ready.notify_all();
+            return;
+        }
+        progress.folders.fetch_add(1, Ordering::Relaxed);
+        entries.clear();
+        kids.clear();
+        #[cfg(windows)]
+        {
+            let held = open_job(&job.dir, job.up.as_ref());
+            if let Some(h) = &held {
+                list_handle(h.0, &mut entries);
+            }
+            let mut own = 0u64;
+            let mut own_files = 0u64;
+            {
+                let mut nodes = shared.nodes.lock().unwrap_or_else(|e| e.into_inner());
+                for e in &entries {
+                    if e.is_dir {
+                        let idx = nodes.len();
+                        nodes.push(UsageNode {
+                            parent: job.node,
+                            name: String::from_utf16_lossy(&e.name),
+                            bytes: 0,
+                            own: 0,
+                            files: 0,
+                        });
+                        kids.push(UsageJob {
+                            node: idx,
+                            dir: job.dir.join(std::ffi::OsString::from_wide(&e.name)),
+                            up: held.as_ref().map(|h| Up { parent: Arc::clone(h), name: e.name.clone() }),
+                        });
+                    } else {
+                        own = own.saturating_add(e.len);
+                        own_files += 1;
+                    }
+                }
+                let n = &mut nodes[job.node];
+                n.bytes = n.bytes.saturating_add(own);
+                n.own = n.own.saturating_add(own);
+                n.files += own_files;
+            }
+            progress.files.fetch_add(own_files, Ordering::Relaxed);
+            progress.bytes.fetch_add(own, Ordering::Relaxed);
+            // `held` drops here; the child jobs keep the handle alive through their `Arc`
+        }
+        #[cfg(not(windows))]
+        {
+            list_dir(&job.dir, &mut entries);
+            let mut own = 0u64;
+            let mut own_files = 0u64;
+            {
+                let mut nodes = shared.nodes.lock().unwrap_or_else(|e| e.into_inner());
+                for e in &entries {
+                    if e.is_dir {
+                        let idx = nodes.len();
+                        nodes.push(UsageNode {
+                            parent: job.node,
+                            name: e.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| e.path.display().to_string()),
+                            bytes: 0,
+                            own: 0,
+                            files: 0,
+                        });
+                        kids.push(UsageJob { node: idx, dir: e.path.clone(), up: None });
+                    } else {
+                        own = own.saturating_add(e.len);
+                        own_files += 1;
+                    }
+                }
+                let n = &mut nodes[job.node];
+                n.bytes = n.bytes.saturating_add(own);
+                n.own = n.own.saturating_add(own);
+                n.files += own_files;
+            }
+            progress.files.fetch_add(own_files, Ordering::Relaxed);
+            progress.bytes.fetch_add(own, Ordering::Relaxed);
+        }
+        let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.active -= 1;
+        for kid in kids.drain(..) {
             q.jobs.push_back(kid);
         }
         shared.ready.notify_all();

@@ -16,6 +16,7 @@ pub mod settings;
 pub mod startup;
 pub mod sweep;
 pub mod usn;
+pub mod usage;
 
 use std::path::PathBuf;
 
