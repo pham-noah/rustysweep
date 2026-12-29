@@ -728,7 +728,7 @@ fn webview_items(local_root: &Path, found: &Found, items: &mut Vec<Item>, watch:
         let mut dirs = Vec::new();
         // the shared GPU caches live at the WebView2 root
         for name in ["GPUPersistentCache", "GrShaderCache"] {
-            if let Some(c) = child_dir(&eb, name, watch) {
+            if let Some(c) = child_dir(eb, name, watch) {
                 dirs.push(c);
             }
         }

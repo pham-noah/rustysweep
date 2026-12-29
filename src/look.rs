@@ -148,7 +148,7 @@ pub fn material_for(name: &str, build: u32) -> (WindowBackgroundAppearance, bool
 }
 
 fn over_ground(over: Hsla, ground: u32) -> Hsla {
-    let c: gpui_kit::Rgba = rgb(ground).into();
+    let c: gpui_kit::Rgba = rgb(ground);
     let o: gpui_kit::Rgba = over.into();
     let a = o.a.clamp(0.0, 1.0);
     let mix = |x: f32, y: f32| x * (1.0 - a) + y * a;

@@ -124,7 +124,7 @@ impl Glass {
 pub fn window_hwnd(window: &gpui_kit::Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as isize,
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
         _ => 0,
     }
 }

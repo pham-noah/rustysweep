@@ -304,14 +304,14 @@ mod tests {
     #[test]
     fn a_cache_survives_a_write_and_a_read_with_its_journals_items_folders_and_frns() {
         let mut c = SizeCache::new();
-        c.journals.insert(r"C:\".to_string(), Checkpoint { journal_id: 0x1da8_4086_714a_d26, next_usn: 54_650_324_784 });
+        c.journals.insert(r"C:\".to_string(), Checkpoint { journal_id: 0x01da_8408_6714_ad26, next_usn: 54_650_324_784 });
         c.items.insert(
             "rule:uv-cache".to_string(),
             ItemRecord {
                 volumes: vec![r"C:\".to_string()],
                 numbers: vec![DirNumbers { bytes: 15_700_000_000, files: 420_876 }, DirNumbers { bytes: 0, files: 0 }],
-                tops: vec![0x1400_0000_0530_2aa, 0x1400_0000_0531_b6],
-                frns: vec![0x1400_0000_0530_2aa, 0x1400_0000_0531_b6, 0xb000_0002_80ea3],
+                tops: vec![0x0140_0000_0053_02aa, 0x0014_0000_0005_31b6],
+                frns: vec![0x0140_0000_0053_02aa, 0x0014_0000_0005_31b6, 0x000b_0000_0028_0ea3],
             },
         );
         c.items.insert(
@@ -334,7 +334,7 @@ mod tests {
             roots_key: "C:\\Users\\Noah\\AppData\\Local\nC:\\Users\\Noah\\AppData\\Roaming".to_string(),
             rules_key: 0x9e37_79b9_7f4a_7c15,
             volumes: vec![r"C:\".to_string()],
-            frns: vec![0x1400_0000_0530_2aa, 0x1400_0000_0531_b6],
+            frns: vec![0x0140_0000_0053_02aa, 0x0014_0000_0005_31b6],
             unreadable: vec![r"C:\Users\Noah\AppData\Local\hermes\telemetry\shared_metrics".to_string()],
             found_json: br#"[{"id":"rule:temp"}]"#.to_vec(),
         });

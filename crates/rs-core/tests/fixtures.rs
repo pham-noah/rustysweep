@@ -71,6 +71,7 @@ fn make_writable(dir: &Path) {
         } else {
             let mut perm = md.permissions();
             if perm.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)] // the plain, portable way to clear the bit in a test helper
                 perm.set_readonly(false);
                 let _ = fs::set_permissions(&p, perm);
             }
@@ -693,7 +694,7 @@ fn temporary_files_keeps_recent_files_the_archive_folder_and_folders_that_hold_t
     assert!(!old_file.exists(), "an old file goes");
     assert!(!temp.join("olddir").exists(), "a folder holding only old files goes");
     assert!(new_file.is_file(), "a fresh file stays");
-    assert!(mixed_old.exists() == false, "the old file beside a fresh one goes");
+    assert!(!mixed_old.exists(), "the old file beside a fresh one goes");
     assert!(mixed_new.is_file(), "the fresh file stays");
     assert!(temp.join("mixdir").is_dir(), "a folder holding a fresh file stays");
     assert!(arsiv.is_file(), "rustyfiles' archive folder is never touched");
@@ -792,7 +793,7 @@ fn a_repeat_scan_serves_an_untouched_item_from_the_cache_and_walks_what_the_jour
     // A file rewritten in place moves no folder's last-write time, which a time check would miss;
     // the journal records the write against the folder it happened in. Give the record a moment.
     let mut rewritten = warm;
-    fs::write(f.path(&format!("{BRAVE}/Default/Cache/Cache_Data/a")), &[1u8; 400]).unwrap();
+    fs::write(f.path(&format!("{BRAVE}/Default/Cache/Cache_Data/a")), [1u8; 400]).unwrap();
     for _ in 0..30 {
         rewritten = scan::scan_with_cache(items.clone(), BUDGET, Arc::new(NeverOpen), &cache_path);
         if rewritten.cached_items < 2 {

@@ -36,7 +36,7 @@ pub fn large_files(roots: &Roots, min_bytes: u64, budget: Duration, limit: usize
     let mut report = Report::default();
     let mut found: Vec<LargeFile> = Vec::new();
     walk(&roots.user_profile, min_bytes, budget, start, &mut report, &mut found);
-    found.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    found.sort_by_key(|f| std::cmp::Reverse(f.bytes));
     found.truncate(limit);
     report.files = found;
     report

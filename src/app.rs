@@ -211,7 +211,7 @@ fn sync_kit_theme(cx: &mut App, p: &Palette) {
     t.colors.primary = p.accent;
     t.colors.primary_foreground = p.accent_text;
     t.colors.ring = p.accent;
-    t.tokens = t.colors.clone().into();
+    t.tokens = t.colors.into();
     t.tokens.background = p.window_bg.into();
 }
 
@@ -328,9 +328,13 @@ enum Btn {
     Ghost,
 }
 
+/// What one of the tab or row buttons hands to the window on a click.
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// rustyfiles' button: a small rounded box, accent-filled for the one main action, quiet for the
 /// rest, with a focus ring and a pressed state. Every size is multiplied by `z` so the look's
 /// text size scales the whole window.
+#[allow(clippy::too_many_arguments)] // every argument is an independent visual input of the button
 fn button(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -577,7 +581,7 @@ impl Sweep {
                         return false;
                     }
                     let mut procs = procs;
-                    procs.sort_by(|a, b| b.private.cmp(&a.private));
+                    procs.sort_by_key(|p| std::cmp::Reverse(p.private));
                     this.mem = Some(m);
                     match this.mem_watch.as_mut() {
                         Some(w) => this.growth = w.observe(&procs),
@@ -1536,7 +1540,7 @@ impl Sweep {
         let on_memory = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_memory(cx));
         let on_large = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_large(cx));
         let on_startup = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_startup(cx));
-        let tab = |id: &'static str, label: &'static str, active: bool, click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| -> AnyElement {
+        let tab = |id: &'static str, label: &'static str, active: bool, click: ClickHandler| -> AnyElement {
             let base = div()
                 .id(ElementId::Name(id.into()))
                 .h(px(28.0 * z))
@@ -2088,7 +2092,7 @@ impl Sweep {
             this.check_all(false);
             cx.notify();
         });
-        let tab = |id: &'static str, label: &'static str, active: bool, click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| -> AnyElement {
+        let tab = |id: &'static str, label: &'static str, active: bool, click: ClickHandler| -> AnyElement {
             let base = div()
                 .id(ElementId::Name(id.into()))
                 .h(px(28.0 * z))
