@@ -217,7 +217,7 @@ pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
             }
             let raw_resolved = resolved;
             let resolved = look::theme_override(raw_resolved.clone(), own_settings.theme.as_deref(), build);
-            i18n::set_language(resolved.language.as_deref().or(lang_arg.as_deref()));
+            i18n::set_language(own_settings.language.as_deref().or(resolved.language.as_deref()).or(lang_arg.as_deref()));
             let p = resolved.palette;
             Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
             sync_kit_theme(cx, &p);
@@ -248,6 +248,37 @@ pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
             })
             .detach_and_log_err(cx);
         });
+}
+
+
+/// Writes or removes the HKCU Run value that starts RustySweep when Noah signs in.
+pub fn set_autostart(on: bool) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+        };
+        let Ok(exe) = std::env::current_exe() else { return };
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+        let name = wide("RustySweep");
+        unsafe {
+            let mut key = std::ptr::null_mut();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_SET_VALUE, &mut key) != 0 {
+                return;
+            }
+            if on {
+                let quoted = format!("\"{}\"", exe.display());
+                let data = wide(&quoted);
+                RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, data.as_ptr() as *const u8, (data.len() * 2) as u32);
+            } else {
+                RegDeleteValueW(key, name.as_ptr());
+            }
+            RegCloseKey(key);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = on;
 }
 
 fn sync_kit_theme(cx: &mut App, p: &Palette) {
@@ -1044,7 +1075,7 @@ impl Sweep {
         };
         self.raw_look = new_look.clone();
         let new_look = look::theme_override(new_look, self.settings.theme.as_deref(), build);
-        i18n::set_language(new_look.language.as_deref().or(self.lang_arg.as_deref()));
+        i18n::set_language(self.settings.language.as_deref().or(new_look.language.as_deref()).or(self.lang_arg.as_deref()));
         Theme::change(if new_look.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
         let shown = self.glass_shown;
         let mut base = new_look.palette;
@@ -2268,6 +2299,27 @@ impl Sweep {
             )
             .child(Self::list_fade(p))
             .into_any_element()
+    }
+}
+
+
+impl Sweep {
+    /// Drops the clean history and the saved Usage trees; the next scan starts a fresh receipt.
+    pub(in crate::app) fn clear_history(&mut self) {
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(rs_core::ID);
+        for name in ["clean.log", "clean.1.log", "clean.receipt"] {
+            let _ = std::fs::remove_file(base.join(name));
+        }
+        if let Ok(dir) = std::fs::read_dir(&base) {
+            for e in dir.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.starts_with("usage-") && n.ends_with(".bin") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        self.receipt = None;
+        self.outcome = None;
     }
 }
 

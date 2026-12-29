@@ -19,6 +19,7 @@ impl Sweep {
     pub(in crate::app) fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let _ = self.settings.save(&self.settings_path);
         self.look = look::theme_override(self.raw_look.clone(), self.settings.theme.as_deref(), look::windows_build());
+        i18n::set_language(self.settings.language.as_deref().or(self.look.language.as_deref()).or(self.lang_arg.as_deref()));
         self.p = self.palette_for(self.glass_shown);
         Theme::change(if self.look.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
         sync_kit_theme(cx, &self.p);
@@ -336,6 +337,131 @@ impl Sweep {
                     "스캔할 때마다 Windows가 권한을 물어봐요. 기본값은 꺼짐.",
                 ))),
         );
+
+        // language override
+        card = card.child(div().w_full().h(px(1.0)).bg(p.border));
+        {
+            let cur = self.settings.language.clone();
+            let choices: [(&str, Option<&str>, &str); 6] = [
+                ("auto", None, t("From rustyfiles", "rustyfiles'tan", "Von rustyfiles", "De rustyfiles", "rustyfiles에서")),
+                ("en", Some("en"), "English"),
+                ("tr", Some("tr"), "Türkçe"),
+                ("de", Some("de"), "Deutsch"),
+                ("es", Some("es"), "Español"),
+                ("ko", Some("ko"), "한국어"),
+            ];
+            let mut row = h_flex().w_full().items_center().gap(px(8.0 * z)).flex_wrap();
+            for (id, val, label) in choices {
+                let selected = cur == val.map(|v| v.to_string());
+                let val = val.map(|v| v.to_string());
+                let on_pick = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    this.settings.language = val.clone();
+                    this.settings_changed(cx);
+                });
+                row = row.child(
+                    h_flex()
+                        .id(ElementId::Name(format!("rs-lang-{id}").into()))
+                        .cursor_pointer()
+                        .items_center()
+                        .h(px(26.0 * z))
+                        .px(px(9.0 * z))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(if selected { Hsla { a: 0.7, ..p.accent } } else { p.border })
+                        .bg(if selected { Hsla { a: 0.14, ..p.accent } } else { p.tile_bg })
+                        .on_click(on_pick)
+                        .child(div().text_size(px(11.0 * z)).text_color(if selected { p.text } else { p.text_secondary }).child(label)),
+                );
+            }
+            card = card
+                .child(div().text_size(px(10.5 * z)).text_color(p.text_tertiary).child(t("Language", "Dil", "Sprache", "Idioma", "언어")))
+                .child(row);
+        }
+
+        // start with Windows and the weekly summary box
+        card = card.child(div().w_full().h(px(1.0)).bg(p.border));
+        {
+            let auto_on = self.settings.autostart;
+            let notify_on = self.settings.notify;
+            let sw = |id: &'static str, on: bool| -> AnyElement {
+                div()
+                    .id(ElementId::Name(id.into()))
+                    .relative()
+                    .w(px(38.0 * z))
+                    .h(px(20.0 * z))
+                    .rounded_full()
+                    .bg(if on { p.accent } else { p.tile_bg })
+                    .border_1()
+                    .border_color(if on { Hsla { a: 0.6, ..p.accent } } else { p.border })
+                    .child(div().absolute().top(px(3.0 * z)).left(px((if on { 20.0 } else { 3.0 }) * z)).size(px(14.0 * z)).rounded_full().bg(if on { p.accent_text } else { p.text_secondary }))
+                    .into_any_element()
+            };
+            card = card
+                .child(
+                    h_flex().w_full().items_center().gap(px(10.0 * z))
+                        .child(icon(ICON_STARTUP, 15.0 * z, if auto_on { p.accent } else { p.text_secondary }))
+                        .child(
+                            v_flex().flex_1().gap(px(1.0 * z))
+                                .child(div().text_size(px(12.5 * z)).text_color(p.text).child(t("Start with Windows", "Windows ile başlat", "Mit Windows starten", "Iniciar con Windows", "Windows 시작 시 실행")))
+                                .child(div().text_size(px(11.0 * z)).text_color(p.text_secondary).child(t("Opens RustySweep when you sign in.", "Oturum açtığında RustySweep açılır.", "Öffnet RustySweep bei der Anmeldung.", "Abre RustySweep al iniciar sesión.", "로그인하면 RustySweep이 열려요."))),
+                        )
+                        .child(
+                            h_flex().id(ElementId::Name("rs-autostart-hit".into())).cursor_pointer().on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.settings.autostart = !this.settings.autostart;
+                                set_autostart(this.settings.autostart);
+                                this.settings_changed(cx);
+                            })).child(sw("rs-autostart", auto_on)),
+                        ),
+                )
+                .child(
+                    h_flex().w_full().items_center().gap(px(10.0 * z))
+                        .child(icon(ICON_ALERT, 15.0 * z, if notify_on { p.accent } else { p.text_secondary }))
+                        .child(
+                            v_flex().flex_1().gap(px(1.0 * z))
+                                .child(div().text_size(px(12.5 * z)).text_color(p.text).child(t("Weekly clean summary", "Haftalık temizlik özeti", "Wöchentliche Zusammenfassung", "Resumen semanal", "주간 정리 요약")))
+                                .child(div().text_size(px(11.0 * z)).text_color(p.text_secondary).child(t("Shows what the weekly clean freed when it finishes.", "Haftalık temizlik bitince neyin boşaltıldığını gösterir.", "Zeigt nach dem wöchentlichen Lauf, was frei wurde.", "Muestra lo que liberó la limpieza semanal.", "주간 정리가 끝나면 얼마나 비웠는지 보여줘요."))),
+                        )
+                        .child(
+                            h_flex().id(ElementId::Name("rs-notify-hit".into())).cursor_pointer().on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.settings.notify = !this.settings.notify;
+                                this.settings_changed(cx);
+                            })).child(sw("rs-notify", notify_on)),
+                        ),
+                );
+        }
+
+        // data: never-clean list, history, defaults
+        card = card.child(div().w_full().h(px(1.0)).bg(p.border));
+        {
+            let excluded = self.settings.excluded.len();
+            let excluded_txt = if excluded == 0 {
+                t("Nothing is set to never clean.", "Hiçbir şey 'asla temizleme' olarak ayarlanmadı.", "Nichts ist auf 'nie bereinigen' gesetzt.", "Nada está marcado como 'no limpiar nunca'.", "정리 안 함으로 설정된 항목이 없어요.").to_string()
+            } else {
+                format!("{excluded} {}", t("caches set to never clean", "önbellek 'asla temizleme' olarak ayarlı", "Caches auf 'nie bereinigen'", "cachés como 'no limpiar nunca'", "개 캐시가 정리 안 함으로 설정됨"))
+            };
+            let clear_excl = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.settings.excluded.clear();
+                this.settings_changed(cx);
+            });
+            let clear_hist = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.clear_history();
+                cx.notify();
+            });
+            let reset = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.settings = rs_core::settings::Settings::default();
+                set_autostart(false);
+                this.settings_changed(cx);
+            });
+            card = card
+                .child(div().text_size(px(10.5 * z)).text_color(p.text_tertiary).child(t("Data", "Veriler", "Daten", "Datos", "데이터")))
+                .child(
+                    h_flex().w_full().items_center().gap(px(8.0 * z)).flex_wrap()
+                        .child(div().flex_1().text_size(px(11.5 * z)).text_color(p.text_secondary).child(excluded_txt))
+                        .child(button("rs-clear-excl", t("Clear never-clean list", "Listeyi temizle", "Liste leeren", "Vaciar lista", "목록 비우기"), Btn::Quiet, None, excluded > 0, z, p, clear_excl))
+                        .child(button("rs-clear-hist", t("Clear history", "Geçmişi temizle", "Verlauf leeren", "Borrar historial", "기록 지우기"), Btn::Quiet, None, true, z, p, clear_hist))
+                        .child(button("rs-reset", t("Reset to defaults", "Varsayılana dön", "Auf Standard", "Restablecer", "기본값으로"), Btn::Quiet, None, true, z, p, reset)),
+                );
+        }
 
         v_flex()
             .flex_1()

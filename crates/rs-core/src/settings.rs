@@ -24,6 +24,12 @@ pub struct Settings {
     pub reduced: bool,
     /// Window look picked here: None follows rustyfiles' look file; else dark, light or hyperglass.
     pub theme: Option<String>,
+    /// Language picked here: None follows rustyfiles' look file.
+    pub language: Option<String>,
+    /// Start RustySweep with Windows (HKCU Run entry).
+    pub autostart: bool,
+    /// Show a summary box when the weekly clean finishes.
+    pub notify: bool,
 }
 
 impl Settings {

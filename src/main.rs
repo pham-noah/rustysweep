@@ -349,7 +349,26 @@ fn run_clean(json_out: bool, budget: Duration) -> i32 {
     }
     drop(file_log);
     rs_core::log::add_receipt(&log_path, freed, &rs_core::log::timestamp());
+    if settings.notify && !json_out {
+        show_summary(freed, removed_files);
+    }
     0
+}
+
+/// The weekly clean summary box, shown only when the window's Weekly clean summary switch is on.
+fn show_summary(freed: u64, files: u64) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+        let text = format!("RustySweep freed {} in {} files.", human(freed), files);
+        let title: Vec<u16> = "RustySweep".encode_utf16().chain(std::iter::once(0)).collect();
+        let body: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (freed, files);
 }
 
 fn print_table(report: &scan::Report) {
