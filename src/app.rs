@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::checkbox::Checkbox;
@@ -16,7 +16,7 @@ use gpui_kit::*;
 use rs_core::log::Receipt;
 use rs_core::scan::{self, RealProbe};
 use rs_core::settings::{self, Settings};
-use rs_core::{Group, Roots, clean, large, mem, rules, schedule, startup};
+use rs_core::{Group, Roots, clean, large, mem, rules, schedule, startup, usage};
 
 use crate::glass::{self, Glass, Poll};
 use crate::i18n::{self, t};
@@ -83,14 +83,28 @@ struct Row {
     ids: Vec<String>,
 }
 
-/// Which page the window shows: the disk cleaner, the big files in the user's folder, what
-/// memory is doing, or what starts at sign-in.
+/// Which page the window shows: the disk cleaner, the folder sizes on each drive, the big files
+/// in the user's folder, what memory is doing, or what starts at sign-in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Disk,
+    Usage,
     Large,
     Memory,
     Startup,
+}
+
+/// The Usage page's state: the drive being looked at, the walk running or finished, and which
+/// folder of the tree is open. `id` keeps an older (stopped or replaced) walk from writing into
+/// a newer one.
+struct UsageView {
+    id: u64,
+    drive: usage::Drive,
+    progress: Arc<usage::Progress>,
+    cancel: Arc<AtomicBool>,
+    report: Option<usage::Usage>,
+    scanning: bool,
+    current: usize,
 }
 
 pub struct Sweep {
@@ -146,6 +160,11 @@ pub struct Sweep {
     /// The Large files page: what the read-only walk of the user's folder found.
     large: Option<large::Report>,
     large_busy: bool,
+    /// The fixed drives the Usage page offers, read once when the window opens.
+    drives: Vec<usage::Drive>,
+    /// The Usage page: the drive being walked or already walked, and the open folder.
+    usage: Option<UsageView>,
+    usage_id: u64,
 }
 
 pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
@@ -454,6 +473,9 @@ impl Sweep {
             schedule_error: None,
             large: None,
             large_busy: false,
+            drives: usage::fixed_drives(),
+            usage: None,
+            usage_id: 0,
         };
         this.begin_scan(cx);
         // look.json is followed while the window is open; the file is small and this costs nothing
@@ -1565,6 +1587,10 @@ impl Sweep {
             this.page = Page::Disk;
             cx.notify();
         });
+        let on_usage = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.page = Page::Usage;
+            cx.notify();
+        });
         let on_memory = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_memory(cx));
         let on_large = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_large(cx));
         let on_startup = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_startup(cx));
@@ -1595,6 +1621,7 @@ impl Sweep {
             .border_1()
             .border_color(p.border)
             .child(tab("rs-page-disk", t("Disk", "Disk", "Datenträger", "Disco", "디스크"), self.page == Page::Disk, Box::new(on_disk)))
+            .child(tab("rs-page-usage", t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량"), self.page == Page::Usage, Box::new(on_usage)))
             .child(tab("rs-page-large", t("Large files", "Büyük dosyalar", "Große Dateien", "Archivos grandes", "큰 파일"), self.page == Page::Large, Box::new(on_large)))
             .child(tab("rs-page-memory", t("Memory", "Bellek", "Arbeitsspeicher", "Memoria", "메모리"), self.page == Page::Memory, Box::new(on_memory)))
             .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)));
@@ -1919,6 +1946,7 @@ impl Render for Sweep {
                     .child(list)
                     .into_any_element()
             }
+            Page::Usage => self.usage_page(z, cx),
             Page::Large => self.large_page(z, cx),
             Page::Memory => self.memory_page(z),
             Page::Startup => self.startup_page(z, view.clone()),

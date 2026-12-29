@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use rs_core::clean;
@@ -1018,4 +1019,39 @@ fn a_clean_is_not_counted_twice_in_the_receipt() {
     let r = rs_core::log::add_receipt(&path, 1234, "2026-12-29T12:00:00Z");
     assert_eq!(r.freed, 1234, "the clean's own note in the log is not added a second time");
     assert_eq!(rs_core::log::load_receipt(&path).map(|r| r.freed), Some(1234));
+}
+
+#[test]
+fn usage_totals_every_folder_orders_children_by_size_and_can_stop_early() {
+    let f = Fixture::new("usage");
+    f.put("big/deep/a", &[0u8; 1000]);
+    f.put("big/deep/b", &[0u8; 500]);
+    f.put("big/c", &[0u8; 200]);
+    f.put("small/d", &[0u8; 50]);
+    f.put("root.txt", &[0u8; 7]);
+
+    let progress = rs_core::usage::Progress::default();
+    let cancel = AtomicBool::new(false);
+    let u = rs_core::usage::usage(&f.root, BUDGET, &progress, &cancel);
+    assert!(u.complete);
+    // the root holds what its folders and its own file add up to
+    assert_eq!(u.root().bytes, 1757);
+    assert_eq!((u.root().own, u.root().files), (7, 1));
+    // children come back largest first
+    let kids = u.children(0);
+    let names: Vec<&str> = kids.iter().map(|&i| u.node(i).name.as_str()).collect();
+    assert_eq!(names, vec!["big", "small"]);
+    let big = &u.nodes[kids[0]];
+    assert_eq!((big.bytes, big.own, big.files), (1700, 200, 1));
+    let deep = u.children(kids[0])[0];
+    assert_eq!((u.node(deep).name.as_str(), u.node(deep).bytes), ("deep", 1500));
+    assert_eq!(u.chain(deep).len(), 3, "root, big, deep");
+    let (folders, files, bytes) = progress.snapshot();
+    assert_eq!((folders, files, bytes), (4, 5, 1757));
+
+    // asking to stop before it starts returns the root alone, marked not complete
+    let cancel = AtomicBool::new(true);
+    let stopped = rs_core::usage::usage(&f.root, BUDGET, &progress, &cancel);
+    assert!(!stopped.complete);
+    assert_eq!(stopped.children(0).len(), 0);
 }

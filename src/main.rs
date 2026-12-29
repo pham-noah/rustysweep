@@ -79,6 +79,11 @@ fn main() {
         let budget = budget_from(&args);
         std::process::exit(run_clean(json_out, budget));
     }
+    if args.iter().any(|a| a == "--usage") {
+        let path = flag_value(&args, "--usage").unwrap_or_else(|| ".".into());
+        let depth = args.iter().position(|a| a == "--depth").and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<usize>().ok()).unwrap_or(2);
+        std::process::exit(run_usage(&path, depth, budget_from(&args), args.iter().any(|a| a == "--json")));
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_help();
         return;
@@ -109,6 +114,8 @@ fn print_help() {
   rustysweep --clean [--json]  free what --scan marks [x]: running programs and caches set
                                to never clean stay untouched, and every delete goes to clean.log
   rustysweep --schedule on     turn the weekly clean on (Sundays at noon); off turns it off
+  rustysweep --usage <folder>  folder sizes under a folder, largest first, read-only
+                               (--depth N limits the printed tree, default 2; --json for scripts)
                                and status prints whether it is on
   rustysweep --version         print the version
   rustysweep --uninstall       remove RustySweep's settings, log and weekly task (nothing else
@@ -118,6 +125,50 @@ fn print_help() {
 }
 
 /// `--budget N` in seconds, else [`SCAN_BUDGET`].
+/// `--usage <folder>`: every folder's size under the folder, largest first. Read-only; links
+/// are never followed. `depth` limits how deep the printed tree goes (0 prints the total alone).
+fn run_usage(root: &str, depth: usize, budget: Duration, json_out: bool) -> i32 {
+    let root = std::path::PathBuf::from(root);
+    if !root.is_dir() {
+        eprintln!("rustysweep: --usage needs a folder, and {} is not one", root.display());
+        return 2;
+    }
+    let progress = rs_core::usage::Progress::default();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let started = std::time::Instant::now();
+    let u = rs_core::usage::usage(&root, budget, &progress, &cancel);
+    let secs = started.elapsed().as_secs_f32();
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&usage_json(&u, 0, depth)).unwrap_or_default());
+    } else {
+        usage_print(&u, 0, depth, 0);
+        let (folders, files, _) = progress.snapshot();
+        let tail = if u.complete { "" } else { " (stopped early)" };
+        println!("\n{} in {} folders, {} files, read in {:.1} s{}", human(u.root().bytes), folders, files, secs, tail);
+    }
+    0
+}
+
+fn usage_print(u: &rs_core::usage::Usage, node: usize, depth: usize, indent: usize) {
+    let n = u.node(node);
+    println!("{}{}\t{}", "  ".repeat(indent), n.name, human(n.bytes));
+    if depth > 0 {
+        for &child in u.children(node) {
+            usage_print(u, child, depth - 1, indent + 1);
+        }
+    }
+}
+
+fn usage_json(u: &rs_core::usage::Usage, node: usize, depth: usize) -> serde_json::Value {
+    let n = u.node(node);
+    let mut obj = json!({ "name": n.name, "bytes": n.bytes, "own": n.own, "files": n.files });
+    if depth > 0 {
+        let kids: Vec<serde_json::Value> = u.children(node).iter().map(|&c| usage_json(u, c, depth - 1)).collect();
+        obj["children"] = json!(kids);
+    }
+    obj
+}
+
 fn budget_from(args: &[String]) -> Duration {
     args.iter().position(|a| a == "--budget").and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<u64>().ok()).map(Duration::from_secs).unwrap_or(SCAN_BUDGET)
 }
