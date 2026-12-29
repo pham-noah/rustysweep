@@ -135,15 +135,14 @@ impl Sweep {
         // window look: follow rustyfiles, or pick one here (HyperGlass included)
         {
             let current_theme = self.settings.theme.clone();
-            let choices: [(&str, Option<&str>, &str, &str); 4] = [
-                ("auto", None, ICON_MONITOR, t("Normal", "Normal", "Normal", "Normal", "기본")),
+            let choices: [(&str, Option<&str>, &str, &str); 3] = [
                 ("dark", Some("dark"), ICON_MOON, t("Dark", "Koyu", "Dunkel", "Oscuro", "어둡게")),
                 ("light", Some("light"), ICON_SUN, t("Light", "Açık", "Hell", "Claro", "밝게")),
                 ("hyperglass", Some("hyperglass"), ICON_DROPLETS, "HyperGlass"),
             ];
             let mut row = h_flex().w_full().items_center().gap(px(8.0 * z)).flex_wrap();
             for (id, val, glyph, label) in choices {
-                let selected = current_theme == val.map(|v| v.to_string());
+                let selected = current_theme == val.map(|v| v.to_string()) || (current_theme.is_none() && val == Some("dark"));
                 let val = val.map(|v| v.to_string());
                 let on_pick = cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     this.settings.theme = val.clone();

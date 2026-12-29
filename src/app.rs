@@ -49,7 +49,6 @@ const ICON_USAGE: &str = "icons/chart-pie.svg";
 const ICON_LARGE: &str = "icons/files.svg";
 const ICON_MEMORY: &str = "icons/cpu.svg";
 const ICON_STARTUP: &str = "icons/rocket.svg";
-const ICON_MONITOR: &str = "icons/monitor.svg";
 const ICON_MOON: &str = "icons/moon.svg";
 const ICON_SUN: &str = "icons/sun.svg";
 const ICON_DROPLETS: &str = "icons/droplets.svg";

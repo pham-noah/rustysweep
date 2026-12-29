@@ -121,8 +121,8 @@ tree from a command line (`--depth N`, `--json`).
 ## Settings
 
 **Settings** has an accent colour (seven choices; Default follows rustyfiles' look), a **Look**
-row (Normal, Dark, Light or HyperGlass; rustyfiles' look picks the starting one the first time you
-run the add-on, then the setting owns it), a **Visual effects** switch (glows, shadows and motion
+row (Dark, Light or HyperGlass; rustyfiles' look picks the starting one the first time you run the
+add-on, then the setting owns it), a **Visual effects** switch (glows, shadows and motion
 on or off, for machines short on memory), and an administrator fast scan for Usage. With the fast scan on, Usage asks Windows for administrator
 permission and reads the drive's file table directly, listing a whole drive in seconds instead
 of minutes; the fast scan only reads names and sizes, changes nothing and deletes nothing, and
