@@ -20,6 +20,26 @@ pub struct Settings {
     pub accent: Option<String>,
     /// Use the administrator fast scan for Usage when Windows grants it. Off unless picked.
     pub admin_scan: bool,
+    /// Plain look: no glows, shadows or motion, for machines short on memory. Off unless picked.
+    pub reduced: bool,
+    /// Window look picked here: None follows rustyfiles' look file; else dark, light or hyperglass.
+    pub theme: Option<String>,
+    /// Language picked here: None follows rustyfiles' look file.
+    pub language: Option<String>,
+    /// Start RustySweep with Windows (HKCU Run entry).
+    pub autostart: bool,
+    /// Show a summary box when the weekly clean finishes.
+    pub notify: bool,
+    /// Animations: None/full, balanced (motion, no shadows) or off.
+    pub anim: Option<String>,
+    /// Day of the weekly clean: 1 Monday .. 7 Sunday (None = 7).
+    pub schedule_day: Option<u8>,
+    /// Hour of the weekly clean, 0..23 (None = 12).
+    pub schedule_hour: Option<u8>,
+    /// Check GitHub for a newer release when the window opens.
+    pub update_check: bool,
+    /// Version this profile last opened; a change shows the update log once.
+    pub last_version: Option<String>,
 }
 
 impl Settings {

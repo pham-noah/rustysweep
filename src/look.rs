@@ -334,6 +334,31 @@ impl Watch {
     }
 }
 
+
+/// What the window shows when the person picks a theme in RustySweep's own Settings: `dark`,
+/// `light`, `hyperglass`, or `None` to follow what rustyfiles handed over. Language, font,
+/// text size and the glass numbers stay as the look file set them.
+pub fn theme_override(base: Look, theme: Option<&str>, build: u32) -> Look {
+    let mut out = match theme {
+        None | Some("normal") => fallback(Some("dark"), false, build),
+        Some("dark") => fallback(Some("dark"), false, build),
+        Some("light") => fallback(Some("light"), false, build),
+        Some("hyperglass") => {
+            let mut l = fallback(Some("dark"), false, build);
+            l.glass = true;
+            l.material = WindowBackgroundAppearance::Transparent;
+            l
+        }
+        _ => return base,
+    };
+    out.language = base.language;
+    out.font_family = base.font_family;
+    out.text_px = base.text_px;
+    out.hg = base.hg;
+    out.surface = base.surface;
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

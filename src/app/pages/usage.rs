@@ -1,6 +1,8 @@
 //! The Usage page: folder sizes on each fixed drive from one read-only walk, largest first. A
 //! folder opens on click because the whole tree is already in memory; nothing here deletes.
 
+use std::f32::consts::{PI, TAU};
+
 use crate::app::*;
 
 /// How long one drive walk may run before it stops and says so.
@@ -24,6 +26,8 @@ impl Sweep {
             report: None,
             scanning: true,
             current: 0,
+            sort_alpha: false,
+            treemap: false,
         });
         cx.notify();
         let admin = self.settings.admin_scan;
@@ -91,33 +95,39 @@ impl Sweep {
         let p = self.p;
         let title = t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량");
         let subtitle = t(
-            "The size of every folder on a drive, largest first. Nothing here is deleted.",
-            "Bir sürücüdeki her klasörün boyutu, en büyükten başlayarak. Burada hiçbir şey silinmez.",
-            "Die Größe jedes Ordners auf einem Laufwerk, größte zuerst. Hier wird nichts gelöscht.",
-            "El tamaño de cada carpeta de una unidad, las más grandes primero. Aquí no se borra nada.",
-            "드라이브에 있는 모든 폴더의 크기를 큰 순서로 보여줘요. 여기서는 아무것도 삭제하지 않아요.",
+            "Where the space on a drive went.",
+            "Bir sürücüdeki alanın nereye gittiği.",
+            "Wohin der Platz auf einem Laufwerk ging.",
+            "Adónde fue el espacio de una unidad.",
+            "드라이브 공간이 어디로 갔는지.",
         );
+        // one card for the whole page: header, drive tiles, then whatever the drive is doing
         let mut top = v_flex()
+            .flex_1()
+            .min_h(px(0.0))
             .w_full()
             .rounded(px(12.0))
-            .bg(p.card_bg)
+            .bg(card_bg(p))
             .border_1()
             .border_color(p.border)
-            .px(px(18.0 * z))
-            .py(px(14.0 * z))
-            .gap(px(10.0 * z))
-            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
+            .overflow_hidden()
+            .relative()
+            .shadow(card_shadow(p, true, z))
+            .when(p.glass, |d| d.child(Self::glass_edge(p)));
         let mut head = h_flex()
             .w_full()
             .items_center()
             .gap(px(10.0 * z))
+            .px(px(16.0 * z))
+            .pt(px(12.0 * z))
+            .pb(px(10.0 * z))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w(px(0.0))
                     .gap(px(2.0 * z))
-                    .child(div().text_size(px(20.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
-                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(subtitle)),
+                    .child(div().text_size(px(18.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
+                    .child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(subtitle)),
             );
         if let Some(v) = &self.usage {
             if v.scanning {
@@ -151,58 +161,39 @@ impl Sweep {
         if self.drives.is_empty() {
             top = top.child(
                 div()
+                    .px(px(16.0 * z))
+                    .pb(px(10.0 * z))
                     .text_size(px(12.5 * z))
                     .text_color(p.text_secondary)
                     .child(t("No fixed drives were found.", "Sabit sürücü bulunamadı.", "Keine festen Laufwerke gefunden.", "No se encontraron unidades fijas.", "고정 드라이브를 찾지 못했어요.")),
             );
         } else {
-            let mut chips = h_flex().w_full().gap(px(8.0 * z));
+            // one ring instrument per drive: the letter in the middle of a ring filled to the
+            // share of the drive in use, and used / total under it
+            let mut row = h_flex().w_full().items_stretch().gap(px(10.0 * z)).px(px(16.0 * z)).pb(px(12.0 * z));
             for d in &self.drives {
                 let selected = self.usage.as_ref().map(|v| v.drive.root == d.root).unwrap_or(false);
+                let scanning = selected && self.usage.as_ref().is_some_and(|v| v.scanning);
                 let drive = d.clone();
                 let on = cx.listener(move |this, _: &ClickEvent, _w, cx| this.scan_usage(drive.clone(), cx));
-                chips = chips.child(
-                    v_flex()
-                        .id(ElementId::Name(format!("rs-drive-{}", d.name).into()))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap(px(2.0 * z))
-                        .px(px(12.0 * z))
-                        .py(px(8.0 * z))
-                        .rounded(px(8.0))
-                        .bg(if selected { Hsla { a: 0.14, ..p.accent } } else { p.tile_bg })
-                        .border_1()
-                        .border_color(if selected { p.accent } else { p.border })
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(p.text_secondary))
-                        .on_click(on)
-                        .child(div().text_size(px(14.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(d.name.clone()))
-                        .child(div().text_size(px(11.0 * z)).text_color(p.text_secondary).whitespace_nowrap().child(i18n::drive_space(&human(d.free), &human(d.total)))),
-                );
+                row = row.child(drive_tile(d, selected, scanning, z, p, on));
             }
-            top = top.child(chips);
+            top = top.child(row);
         }
-        let card = |child: AnyElement| {
+        top = top.child(div().w_full().h(px(1.0)).bg(p.border));
+        let quiet = |msg: String| {
             v_flex()
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
-                .rounded(px(12.0))
-                .bg(p.card_bg)
-                .border_1()
-                .border_color(p.border)
-                .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
-                .child(child)
+                .items_center()
+                .justify_center()
+                .gap(px(8.0 * z))
+                .px(px(16.0 * z))
+                .py(px(24.0 * z))
+                .child(icon(ICON_SPARKLES, 22.0 * z, Hsla { a: 0.55, ..p.accent }))
+                .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg))
                 .into_any_element()
-        };
-        let quiet = |msg: &str| {
-            card(
-                v_flex()
-                    .px(px(18.0 * z))
-                    .py(px(14.0 * z))
-                    .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg.to_string()))
-                    .into_any_element(),
-            )
         };
         let stopped_early = t(
             "The scan stopped early, so some folders weren't checked.",
@@ -212,13 +203,16 @@ impl Sweep {
             "스캔이 일찍 멈춰서 일부 폴더는 확인하지 못했어요.",
         );
         let body: AnyElement = match &self.usage {
-            None => quiet(t(
-                "Pick a drive above to see where its space went.",
-                "Alanın nereye gittiğini görmek için yukarıdan bir sürücü seç.",
-                "Wähle oben ein Laufwerk, um zu sehen, wohin der Platz gegangen ist.",
-                "Elige una unidad arriba para ver adónde fue su espacio.",
-                "위에서 드라이브를 고르면 공간이 어디로 갔는지 볼 수 있어요.",
-            )),
+            None => quiet(
+                t(
+                    "Pick a drive above to see where its space went.",
+                    "Alanın nereye gittiğini görmek için yukarıdan bir sürücü seç.",
+                    "Wähle oben ein Laufwerk, um zu sehen, wohin der Platz gegangen ist.",
+                    "Elige una unidad arriba para ver adónde fue su espacio.",
+                    "위에서 드라이브를 고르면 공간이 어디로 갔는지 볼 수 있어요.",
+                )
+                .to_string(),
+            ),
             Some(v) => match &v.report {
                 None => {
                     let (folders, files, _) = v.progress.snapshot();
@@ -226,10 +220,17 @@ impl Sweep {
                         .flex_1()
                         .min_h(px(0.0))
                         .w_full()
-                        .px(px(18.0 * z))
-                        .pt(px(14.0 * z))
-                        .gap(px(8.0 * z))
-                        .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(i18n::usage_reading(folders, files)));
+                        .px(px(16.0 * z))
+                        .pt(px(10.0 * z))
+                        .gap(px(6.0 * z))
+                        .child(
+                            div()
+                                .text_size(px(12.5 * z))
+                                .font_features(tnum())
+                                .text_color(p.text_secondary)
+                                .child(i18n::usage_reading(folders, files)),
+                        )
+                        .child(sweep_line(p));
                     let preview = v.progress.preview();
                     if preview.is_empty() {
                         col = col.child(div().flex_1());
@@ -248,10 +249,10 @@ impl Sweep {
                                 h_flex()
                                     .w_full()
                                     .items_center()
-                                    .gap(px(10.0 * z))
-                                    .px(px(10.0 * z))
-                                    .py(px(5.0 * z))
-                                    .rounded(px(8.0))
+                                    .gap(px(8.0 * z))
+                                    .px(px(8.0 * z))
+                                    .py(px(4.0 * z))
+                                    .rounded(px(6.0))
                                     .bg(p.tile_bg)
                                     .child(
                                         v_flex()
@@ -266,7 +267,18 @@ impl Sweep {
                                                     .rounded(px(2.0))
                                                     .bg(Hsla { a: 0.08, ..p.text })
                                                     .overflow_hidden()
-                                                    .child(div().h_full().w(relative(share)).bg(p.accent)),
+                                                    .child(
+                                                        div()
+                                                            .h_full()
+                                                            .w(relative(share))
+                                                            .rounded(px(2.0))
+                                                            .bg(linear_gradient(
+                                                                90.,
+                                                                linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                                                                linear_color_stop(p.accent, 1.0),
+                                                            ))
+                                                            .shadow(vec![BoxShadow::new(px(0.), px(0.), Hsla { a: 0.45, ..p.accent }).blur_radius(px(6.0 * z))]),
+                                                    ),
                                             ),
                                     )
                                     .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).whitespace_nowrap().child(human(*bytes)))
@@ -279,10 +291,10 @@ impl Sweep {
                                 .flex_1()
                                 .min_h(px(0.0))
                                 .overflow_y_scroll()
-                                .child(v_flex().w_full().gap(px(6.0)).pb(px(16.0 * z)).children(rows)),
+                                .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(16.0 * z)).children(rows)),
                         );
                     }
-                    card(col.into_any_element())
+                    col.into_any_element()
                 }
                 Some(u) => {
                 let cur = v.current.min(u.nodes.len().saturating_sub(1));
@@ -330,7 +342,7 @@ impl Sweep {
                             .w_full()
                             .items_end()
                             .gap(px(8.0 * z))
-                            .child(div().text_size(px(30.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(human(node.bytes)))
+                            .child(div().text_size(px(26.0 * z)).font_weight(FontWeight::SEMIBOLD).font_features(tnum()).text_color(p.text).child(human(node.bytes)))
                             .child(
                                 div()
                                     .pb(px(4.0 * z))
@@ -339,14 +351,75 @@ impl Sweep {
                                     .child(t("in this folder", "bu klasörde", "in diesem Ordner", "en esta carpeta", "이 폴더에서")),
                             ),
                     )
-                    .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(i18n::usage_here(u.children(cur).len(), node.files)));
+                    .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(i18n::usage_here(u.children(cur).len(), node.files)))
+                    .child({
+                        let mut folder = std::path::PathBuf::from(u.node(0).name.clone());
+                        for &idx in chain.iter().skip(1) {
+                            folder.push(&u.node(idx).name);
+                        }
+                        let folder_open = folder.clone();
+                        let open_f = cx.listener(move |_this, _: &ClickEvent, _w, _cx| {
+                            let _ = std::process::Command::new("explorer.exe").arg(&folder_open).spawn();
+                        });
+                        let csv_path = folder.clone();
+                        let csv_drive = v.drive.name.clone();
+                        let export = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            let docs = Roots::from_env().user_profile.join("Documents");
+                            let out = docs.join(format!("rustysweep-usage-{csv_drive}.csv"));
+                            if let Some(v) = this.usage.as_ref()
+                                && let Some(u) = &v.report
+                            {
+                                let cur = v.current.min(u.nodes.len().saturating_sub(1));
+                                let mut text = String::from("name,bytes\n");
+                                for &c in u.children(cur) {
+                                    let n = u.node(c);
+                                    text.push_str(&format!("\"{}\",{}\n", n.name.replace('"', "\"\""), n.bytes));
+                                }
+                                let _ = std::fs::write(&out, text);
+                                this.export_note = Some(out.display().to_string());
+                            }
+                            cx.notify();
+                        });
+                        let sort_toggle = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            if let Some(v) = this.usage.as_mut() {
+                                v.sort_alpha = !v.sort_alpha;
+                            }
+                            cx.notify();
+                        });
+                        let view_toggle = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            if let Some(v) = this.usage.as_mut() {
+                                v.treemap = !v.treemap;
+                            }
+                            cx.notify();
+                        });
+                        let _ = &csv_path;
+                        let sort_label = if v.sort_alpha { t("Sort: name", "Sırala: ad", "Sortierung: Name", "Orden: nombre", "정렬: 이름") } else { t("Sort: size", "Sırala: boyut", "Sortierung: Größe", "Orden: tamaño", "정렬: 크기") };
+                        let view_label = if v.treemap { t("List", "Liste", "Liste", "Lista", "목록") } else { t("Treemap", "Alan haritası", "Treemap", "Mapa", "트리맵") };
+                        h_flex().w_full().items_center().gap(px(6.0 * z)).flex_wrap()
+                            .child(button("rs-usage-open", t("Open in Explorer", "Gezginde aç", "Im Explorer öffnen", "Abrir en Explorador", "탐색기에서 열기"), Btn::Quiet, None, true, z, p, open_f))
+                            .child(button("rs-usage-sort", sort_label, Btn::Quiet, None, true, z, p, sort_toggle))
+                            .child(button("rs-usage-view", view_label, Btn::Quiet, None, true, z, p, view_toggle))
+                            .child(button("rs-usage-csv", t("Export CSV", "CSV aktar", "CSV exportieren", "Exportar CSV", "CSV 내보내기"), Btn::Quiet, None, true, z, p, export))
+                            .children(self.export_note.as_ref().map(|n| div().text_size(px(10.5 * z)).text_color(p.text_tertiary).child(n.clone())))
+                    });
                 if !u.complete {
                     header = header.child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(stopped_early));
                 }
                 let all = u.children(cur);
-                let shown = all.len().min(USAGE_ROWS);
+                let ordered: Vec<usize> = if v.sort_alpha {
+                    let mut o = all.to_vec();
+                    o.sort_by_key(|&c| u.node(c).name.to_lowercase());
+                    o
+                } else {
+                    all.to_vec()
+                };
+                let shown = ordered.len().min(USAGE_ROWS);
                 let mut rows: Vec<AnyElement> = Vec::new();
-                for &c in &all[..shown] {
+                if v.treemap {
+                    let boxes: Vec<usize> = ordered.iter().copied().take(40).collect();
+                    rows.push(treemap(u, &boxes, 0, z, p, cx));
+                }
+                for &c in &ordered[..shown] {
                     let n = u.node(c);
                     let share = (n.bytes as f32 / parent_bytes).clamp(0.0, 1.0);
                     let pct = (share * 100.0).round() as u32;
@@ -361,14 +434,14 @@ impl Sweep {
                             .id(ElementId::Name(format!("rs-usage-row-{c}").into()))
                             .w_full()
                             .items_center()
-                            .gap(px(10.0 * z))
-                            .px(px(10.0 * z))
-                            .py(px(6.0 * z))
-                            .min_h(px(42.0 * z))
-                            .rounded(px(8.0))
+                            .gap(px(8.0 * z))
+                            .px(px(8.0 * z))
+                            .py(px(5.0 * z))
+                            .min_h(px(38.0 * z))
+                            .rounded(px(6.0))
                             .bg(p.tile_bg)
                             .cursor_pointer()
-                            .hover(|s| s.bg(p.hover))
+                            .hover(|s| s.bg(p.hover).shadow_xs())
                             .on_click(on)
                             .child(
                                 v_flex()
@@ -379,16 +452,35 @@ impl Sweep {
                                     .child(
                                         h_flex()
                                             .w_full()
-                                            .h(px(4.0 * z))
+                                            .h(px(3.0 * z))
                                             .rounded(px(2.0))
                                             .bg(Hsla { a: 0.08, ..p.text })
                                             .overflow_hidden()
-                                            .child(div().h_full().w(relative(share)).bg(p.accent)),
+                                            .child({
+                                                let fill = div()
+                                                    .h_full()
+                                                    .rounded(px(2.0))
+                                                    .bg(linear_gradient(
+                                                        90.,
+                                                        linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                                                        linear_color_stop(p.accent, 1.0),
+                                                    ))
+                                                    .shadow(vec![BoxShadow::new(px(0.), px(0.), Hsla { a: 0.45, ..p.accent }).blur_radius(px(6.0 * z))]);
+                                                if p.fx {
+                                                    fill.with_animation(("rs-ubar", n.frn), Animation::new(Duration::from_millis(380)), move |el, d| {
+                                                        el.w(relative(share * d.clamp(0.0, 1.0)))
+                                                    })
+                                                    .into_any_element()
+                                                } else {
+                                                    fill.w(relative(share)).into_any_element()
+                                                }
+                                            }),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_size(px(12.5 * z))
+                                    .font_features(tnum())
                                     .text_color(p.text_secondary)
                                     .whitespace_nowrap()
                                     .child(format!("{}  {pct}%", human(n.bytes))),
@@ -401,9 +493,9 @@ impl Sweep {
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .gap(px(8.0 * z))
-                    .px(px(14.0 * z))
-                    .pt(px(12.0 * z))
+                    .gap(px(6.0 * z))
+                    .px(px(16.0 * z))
+                    .pt(px(10.0 * z))
                     .child(header);
                 if all.len() > shown {
                     col = col.child(
@@ -428,15 +520,255 @@ impl Sweep {
                             .flex_1()
                             .min_h(px(0.0))
                             .overflow_y_scroll()
-                            .child(v_flex().w_full().gap(px(6.0)).pb(px(20.0 * z)).children(rows)),
+                            .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(16.0 * z)).children(rows)),
                     );
                 }
-                card(col.into_any_element())
+                col.into_any_element()
                 }
             },
         };
-        v_flex().flex_1().min_h(px(0.0)).gap(px(10.0)).child(top).child(body).into_any_element()
+        top.child(body).into_any_element()
     }
+}
+
+/// A slice-and-dice treemap of folders: each tile's area follows its bytes, two levels deep,
+/// alternating rows and columns; clicking a tile opens that folder in the list.
+fn treemap(u: &usage::Usage, list: &[usize], depth: u8, z: f32, p: Palette, cx: &mut Context<Sweep>) -> AnyElement {
+    let total: u64 = list.iter().map(|&c| u.node(c).bytes.max(1)).sum::<u64>().max(1);
+    let horizontal = depth % 2 == 0;
+    let mut cont = if horizontal { h_flex() } else { v_flex() };
+    cont = cont.w_full().h_full();
+    if depth >= 2 || list.len() <= 1 || total == 0 {
+        if let Some(&c) = list.first() {
+            let n = u.node(c);
+            let share = (n.bytes as f32 / total as f32).clamp(0.0, 1.0);
+            let alpha = 0.16 + 0.45 * (n.bytes as f32 / u.node(list[0]).bytes.max(1) as f32).min(1.0);
+            let _ = share;
+            let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                if let Some(v) = this.usage.as_mut() {
+                    v.current = c;
+                    v.treemap = false;
+                }
+                cx.notify();
+            });
+            let label = if n.name.is_empty() { n.name.clone() } else { n.name.chars().take(18).collect::<String>() };
+            return h_flex()
+                .id(ElementId::Name(format!("rs-tm-{c}").into()))
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .p(px(4.0 * z))
+                .items_end()
+                .cursor_pointer()
+                .bg(Hsla { a: alpha, ..p.accent })
+                .border_1()
+                .border_color(Hsla { a: 0.25, ..p.border_strong })
+                .hover(|s| s.border_color(p.accent))
+                .on_click(on)
+                .child(div().text_size(px(10.0 * z)).text_color(p.text).overflow_hidden().whitespace_nowrap().child(label))
+                .into_any_element();
+        }
+        return div().into_any_element();
+    }
+    // split into two halves around half the weight so tiles keep close to proportional area
+    let mut acc = 0u64;
+    let mut cut = 1usize;
+    for (i, &c) in list.iter().enumerate() {
+        acc += u.node(c).bytes.max(1);
+        if acc >= total / 2 && i + 1 < list.len() {
+            cut = i + 1;
+            break;
+        }
+    }
+    for part in [&list[..cut], &list[cut..]] {
+        if part.is_empty() {
+            continue;
+        }
+        let w: u64 = part.iter().map(|&c| u.node(c).bytes.max(1)).sum();
+        let share = (w as f32 / total as f32).clamp(0.02, 1.0);
+        let child = treemap(u, part, depth + 1, z, p, cx);
+        cont = if horizontal {
+            cont.child(div().h_full().w(relative(share)).min_w(px(0.0)).min_h(px(0.0)).child(child))
+        } else {
+            cont.child(div().w_full().h(relative(share)).min_w(px(0.0)).min_h(px(0.0)).child(child))
+        };
+    }
+    div().w_full().h(px(220.0 * z)).rounded(px(8.0)).overflow_hidden().border_1().border_color(p.border).child(cont).into_any_element()
+}
+
+// ------------------------------------------------------------------ the drive ring ----
+
+/// The ring's diameter and band width at 100% text, and how long it takes to fill when the page
+/// opens.
+const RING_PX: f32 = 88.0;
+const RING_STROKE: f32 = 9.0;
+const RING_MS: u64 = 700;
+
+/// A drive as a ring instrument: its letter in the middle of the ring, the ring filled to the
+/// share of the drive in use, and `used / total` under it. Clicking it reads the drive.
+fn drive_tile(
+    drive: &usage::Drive,
+    selected: bool,
+    scanning: bool,
+    z: f32,
+    p: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let used = drive.total.saturating_sub(drive.free);
+    let share = if drive.total > 0 { (used as f32 / drive.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+    let pct = (share * 100.0).round() as u32;
+    let size = RING_PX * z;
+    let accent = p.accent;
+    let track = Hsla { a: if p.dark { 0.12 } else { 0.10 }, ..p.text };
+    let halo = Hsla { a: if selected { 0.22 } else { 0.11 }, ..p.accent };
+    // the ring sweeps up to where the drive stands when the page opens; with effects off it is
+    // simply there
+    let disc: AnyElement = if p.fx {
+        div()
+            .absolute()
+            .inset_0()
+            .with_animation(
+                ElementId::Name(format!("rs-ring-{}", drive.name).into()),
+                Animation::new(Duration::from_millis(RING_MS)).with_easing(ease_out_quint()),
+                move |el, d| {
+                    let done = d.clamp(0.0, 1.0);
+                    el.child(
+                        canvas(|_, _, _| {}, move |bounds, _, window, _| paint_ring(bounds, window, share * done, z, accent, track, halo))
+                            .size_full(),
+                    )
+                },
+            )
+            .into_any_element()
+    } else {
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                canvas(|_, _, _| {}, move |bounds, _, window, _| paint_ring(bounds, window, share, z, accent, track, halo))
+                    .size_full(),
+            )
+            .into_any_element()
+    };
+    let ring = div()
+        .relative()
+        .w(px(size))
+        .h(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(disc)
+        .child(
+            v_flex()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(20.0 * z))
+                        .font_weight(FontWeight::BOLD)
+                        .font_features(tnum())
+                        .text_color(p.text)
+                        .child(drive.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5 * z))
+                        .font_features(tnum())
+                        .text_color(if scanning { p.accent } else { p.text_secondary })
+                        .child(format!("{pct}%")),
+                ),
+        );
+    v_flex()
+        .id(ElementId::Name(format!("rs-drive-{}", drive.name).into()))
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap(px(5.0 * z))
+        .px(px(8.0 * z))
+        .py(px(10.0 * z))
+        .rounded(px(11.0))
+        .bg(if selected { Hsla { a: 0.13, ..p.accent } } else { p.tile_bg })
+        .border_1()
+        .border_color(if selected { Hsla { a: 0.62, ..p.accent } } else { p.border })
+        .when(selected && p.glow, |d| {
+            d.shadow(vec![
+                BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., 0.25)),
+                BoxShadow::new(px(0.), px(3.0 * z), Hsla { a: 0.32, ..p.accent }).blur_radius(px(14.0 * z)),
+            ])
+        })
+        .cursor_pointer()
+        .hover(|s| s.border_color(Hsla { a: 0.55, ..p.accent }).shadow_xs())
+        .active(|s| s.opacity(0.9))
+        .on_click(on_click)
+        .child(ring)
+        .child(
+            h_flex()
+                .items_baseline()
+                .text_size(px(12.0 * z))
+                .font_features(tnum())
+                .whitespace_nowrap()
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(human(used)))
+                .child(div().text_color(p.text_tertiary).child("\u{a0}/\u{a0}"))
+                .child(div().text_color(p.text_secondary).child(human(drive.total))),
+        )
+        .into_any_element()
+}
+
+/// Paints drive ring `share` of the way round: the whole circle in the quiet track colour, then
+/// the lit part in the accent from the top, round ends and a soft halo around it.
+fn paint_ring(bounds: Bounds<Pixels>, window: &mut Window, share: f32, z: f32, accent: Hsla, track: Hsla, halo: Hsla) {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let c = (f32::from(bounds.origin.x) + w / 2.0, f32::from(bounds.origin.y) + h / 2.0);
+    let stroke = RING_STROKE * z;
+    let r = ((w.min(h) - stroke) / 2.0).max(1.0);
+    if let Some(path) = ring_fill(&ring_band(c, r + stroke / 2.0, r - stroke / 2.0, 0.0, TAU)) {
+        window.paint_path(path, track);
+    }
+    let share = share.clamp(0.0, 1.0);
+    if share <= 0.0 {
+        return;
+    }
+    let a0 = -PI / 2.0;
+    let a1 = a0 + share * TAU;
+    if let Some(path) = ring_fill(&ring_band(c, r + stroke / 2.0 + 3.5 * z, r - stroke / 2.0 - 1.5 * z, a0, a1)) {
+        window.paint_path(path, halo);
+    }
+    if let Some(path) = ring_fill(&ring_band(c, r + stroke / 2.0, r - stroke / 2.0, a0, a1)) {
+        window.paint_path(path, accent);
+    }
+    for a in [a0, a1] {
+        if let Some(path) = ring_fill(&ring_disc((c.0 + a.cos() * r, c.1 + a.sin() * r), stroke / 2.0)) {
+            window.paint_path(path, accent);
+        }
+    }
+}
+
+fn ring_fill(pts: &[Point<Pixels>]) -> Option<Path> {
+    let mut b = PathBuilder::fill();
+    b.add_polygon(pts, true);
+    b.build().ok()
+}
+
+/// Points along the circle of radius `r` around `c` from angle `a0` to `a1`.
+fn ring_arc(c: (f32, f32), r: f32, a0: f32, a1: f32, out: &mut Vec<Point<Pixels>>) {
+    let steps = (((a1 - a0).abs() * r) / 3.0).ceil().max(2.0) as usize;
+    for k in 0..=steps {
+        let a = a0 + (a1 - a0) * k as f32 / steps as f32;
+        out.push(point(px(c.0 + a.cos() * r), px(c.1 + a.sin() * r)));
+    }
+}
+
+/// A band of a ring between two radii, from angle `a0` to `a1`.
+fn ring_band(c: (f32, f32), r_out: f32, r_in: f32, a0: f32, a1: f32) -> Vec<Point<Pixels>> {
+    let mut pts = Vec::new();
+    ring_arc(c, r_out, a0, a1, &mut pts);
+    ring_arc(c, r_in, a1, a0, &mut pts);
+    pts
+}
+
+fn ring_disc(c: (f32, f32), r: f32) -> Vec<Point<Pixels>> {
+    let mut pts = Vec::new();
+    ring_arc(c, r, 0.0, TAU, &mut pts);
+    pts
 }
 
 /// A fast-scan tree is only trusted when it looks like the drive: a real tree whose total is in

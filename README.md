@@ -6,7 +6,7 @@
   <b>A disk cleaner for Windows that only frees what comes back by itself.</b><br>
   Browser, Electron and WebView2 caches, shader caches, temp files and package caches, found by the way
   programs lay their folders out, never history, cookies, passwords or your own files.<br>
-  An add-on for <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a>, written in Rust.<br>
+  A standalone Windows app written in Rust, also listed in the rustyfiles add-on store.<br>
   Beside the cleaner it has a Usage page with the size of every folder on each fixed drive, a
   Memory page that shows what is using RAM and which program keeps asking for more, and a Startup
   page that switches sign-in programs the way Task Manager does.
@@ -35,7 +35,13 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshot-dark.png" alt="RustySweep over HyperGlass in rustyfiles' dark look" width="100%">
+  <a href="https://github.com/pham-noah"><img src="https://img.shields.io/badge/GitHub-pham--noah-181717?style=for-the-badge&logo=github" alt="Noah on GitHub"></a>
+  <a href="https://github.com/pham-noah/rustysweep"><img src="https://img.shields.io/badge/Source_code-181717?style=for-the-badge&logo=git&logoColor=white" alt="RustySweep source code"></a>
+  <a href="https://discord.gg/tz42eZyNtD"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Discord"></a>
+</p>
+
+<p align="center">
+  <img src="assets/screenshot-dark.png" alt="RustySweep over HyperGlass in the dark look" width="100%">
 </p>
 
 <p align="center">
@@ -114,8 +120,10 @@ tree from a command line (`--depth N`, `--json`).
 
 ## Settings
 
-**Settings** has an accent colour (seven choices; Default follows rustyfiles' look) and an
-administrator fast scan for Usage. With the fast scan on, Usage asks Windows for administrator
+**Settings** has an accent colour (seven choices; Default uses the accent of the look it starts
+with), a **Look** row (Dark, Light or HyperGlass; the starting one is picked for you the first
+time, then the setting owns it), a **Visual effects** switch (glows, shadows and motion
+on or off, for machines short on memory), and an administrator fast scan for Usage. With the fast scan on, Usage asks Windows for administrator
 permission and reads the drive's file table directly, listing a whole drive in seconds instead
 of minutes; the fast scan only reads names and sizes, changes nothing and deletes nothing, and
 if the permission prompt is declined the normal scan runs. It is off by default, and the normal
@@ -136,18 +144,20 @@ which way it is set.
 
 ## Screenshots
 
-The window in rustyfiles' dark look and its light look (accent `#5CA9E3`), on the Disk, Memory and
-Startup pages:
+The window in the dark look and the light look (accent `#5CA9E3`), on the Disk, Usage,
+Memory, Startup and Settings pages:
 
 | Dark | Light |
 |---|---|
 | <img src="assets/screenshot-dark.png" alt="RustySweep, Disk, dark"> | <img src="assets/screenshot-light.png" alt="RustySweep, Disk, light"> |
+| <img src="assets/screenshot-usage-dark.png" alt="RustySweep, Usage, dark"> | <img src="assets/screenshot-usage-light.png" alt="RustySweep, Usage, light"> |
 | <img src="assets/screenshot-memory-dark.png" alt="RustySweep, Memory, dark"> | <img src="assets/screenshot-memory-light.png" alt="RustySweep, Memory, light"> |
 | <img src="assets/screenshot-startup-dark.png" alt="RustySweep, Startup, dark"> | <img src="assets/screenshot-startup-light.png" alt="RustySweep, Startup, light"> |
+| <img src="assets/screenshot-settings-dark.png" alt="RustySweep, Settings, dark"> | <img src="assets/screenshot-settings-light.png" alt="RustySweep, Settings, light"> |
 
-Disk, Memory and Startup, row by row. The two Disk shots are the earlier pair; the Memory and
-Startup shots use Mica for the dark look and a solid ground for the light one, because a
-translucent material has no backdrop behind it in a window-only capture.
+Disk, Usage, Memory, Startup and Settings, row by row. The shots use Mica for the dark look and
+a solid ground for the light one, because a translucent material has no backdrop behind it in a
+window-only capture.
 
 One number, one button. The big figure is what can be freed right now; **Free up space** asks to
 confirm the amount and then frees it. Under it the line counts what was looked at and how long the
@@ -203,6 +213,13 @@ language or material change shows up without a restart. HyperGlass is asked for 
 `"material": "glass"` and falls back to Mica, Acrylic or a solid fill where it cannot run.
 `--theme <system|light|dark|black>` and `--lang <code>` are the fallback when there is no look file
 (English, Turkish, German, Spanish and Korean in the window; other languages fall back to English).
+
+## Community
+
+Questions, ideas, or a cache RustySweep missed: [join the Discord](https://discord.gg/tz42eZyNtD),
+open an [issue](https://github.com/pham-noah/rustysweep/issues), or find more from
+[Noah on GitHub](https://github.com/pham-noah). The source code lives at
+[github.com/pham-noah/rustysweep](https://github.com/pham-noah/rustysweep).
 
 ## Build and run
 

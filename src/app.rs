@@ -2,7 +2,7 @@
 //! with the list kept as the detail view behind "Choose what to clean". Copy stays plain: no
 //! folder names nobody knows, no lock files, no jargon.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -43,6 +43,15 @@ const ICON_ALERT: &str = "icons/circle-alert.svg";
 const ICON_PAUSE: &str = "icons/circle-pause.svg";
 const ICON_SPARKLES: &str = "icons/sparkles.svg";
 const ICON_LOCK: &str = "icons/lock.svg";
+const ICON_SETTINGS: &str = "icons/settings.svg";
+const ICON_DISK: &str = "icons/hard-drive.svg";
+const ICON_USAGE: &str = "icons/chart-pie.svg";
+const ICON_LARGE: &str = "icons/files.svg";
+const ICON_MEMORY: &str = "icons/cpu.svg";
+const ICON_STARTUP: &str = "icons/rocket.svg";
+const ICON_MOON: &str = "icons/moon.svg";
+const ICON_SUN: &str = "icons/sun.svg";
+const ICON_DROPLETS: &str = "icons/droplets.svg";
 
 /// What one clean did, for the summary card.
 struct Summary {
@@ -98,6 +107,24 @@ enum Page {
 /// The Usage page's state: the drive being looked at, the walk running or finished, and which
 /// folder of the tree is open. `id` keeps an older (stopped or replaced) walk from writing into
 /// a newer one.
+/// The update log for a version, cut from the bundled CHANGELOG.md: the `## <version>` section,
+/// or the `## Unreleased` one while the version is still unreleased.
+pub fn release_notes(version: &str) -> String {
+    let text = include_str!("../CHANGELOG.md");
+    let wanted = [format!("## {version}"), "## Unreleased".to_string()];
+    for head in &wanted {
+        if let Some(start) = text.find(head.as_str()) {
+            let body = &text[start + head.len()..];
+            let end = body.find("\n## ").unwrap_or(body.len());
+            let section = body[..end].trim();
+            if !section.is_empty() {
+                return section.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 struct UsageView {
     id: u64,
     drive: usage::Drive,
@@ -106,11 +133,16 @@ struct UsageView {
     report: Option<usage::Usage>,
     scanning: bool,
     current: usize,
+    /// Usage view options: rows sorted by name instead of size, and the treemap in place of the list.
+    sort_alpha: bool,
+    treemap: bool,
 }
 
 pub struct Sweep {
     focus: FocusHandle,
     look: Look,
+    /// The look as rustyfiles handed it over, before this window's own theme pick.
+    raw_look: Look,
     p: Palette,
     look_watch: Watch,
     theme_arg: Option<String>,
@@ -155,6 +187,8 @@ pub struct Sweep {
     /// What starts at sign-in, read when the Startup page opens and after every switch.
     startup: Option<Vec<startup::Entry>>,
     startup_error: Option<String>,
+    /// Each startup program's own icon, by command line, read once from the exe it runs.
+    startup_icons: HashMap<String, Arc<RenderImage>>,
     /// Whether the weekly clean is registered in Task Scheduler.
     scheduled: bool,
     schedule_error: Option<String>,
@@ -166,6 +200,12 @@ pub struct Sweep {
     /// The Usage page: the drive being walked or already walked, and the open folder.
     usage: Option<UsageView>,
     usage_id: u64,
+    /// Latest GitHub release tag when it is newer than this build.
+    update_found: Option<String>,
+    /// Where the last Usage CSV export went.
+    export_note: Option<String>,
+    /// The update log shown once after the app is updated, or from Settings.
+    whats_new: Option<String>,
 }
 
 pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
@@ -177,14 +217,34 @@ pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
             let build = look::windows_build();
             let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
             let look_path = look::resolve_path(std::env::var_os("RUSTYFILES_LOOK").as_deref(), exe_dir.as_deref());
-            let resolved = match look_path.as_deref().and_then(look::load) {
-                Some(f) => look::resolve(&f, build),
+            let from_file = look_path.as_deref().and_then(look::load).map(|f| look::resolve(&f, build));
+            let resolved = match &from_file {
+                Some(l) => l.clone(),
                 None => {
                     let system_dark = matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
                     look::fallback(theme_arg.as_deref(), system_dark, build)
                 }
             };
-            i18n::set_language(resolved.language.as_deref().or(lang_arg.as_deref()));
+            let own_path = settings_path();
+            let first_run = !own_path.exists();
+            let mut own_settings = Settings::load(&own_path);
+            // first start under rustyfiles: its look picks the theme once, then Settings owns it
+            if first_run && let Some(raw) = &from_file {
+                own_settings.theme = Some(
+                    if raw.glass {
+                        "hyperglass"
+                    } else if raw.dark {
+                        "dark"
+                    } else {
+                        "light"
+                    }
+                    .to_string(),
+                );
+                let _ = own_settings.save(&own_path);
+            }
+            let raw_resolved = resolved;
+            let resolved = look::theme_override(raw_resolved.clone(), own_settings.theme.as_deref(), build);
+            i18n::set_language(own_settings.language.as_deref().or(resolved.language.as_deref()).or(lang_arg.as_deref()));
             let p = resolved.palette;
             Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
             sync_kit_theme(cx, &p);
@@ -209,11 +269,49 @@ pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
             let theme_for_view = theme_arg.clone();
             let lang_for_view = lang_arg.clone();
             let initial = resolved.clone();
+            let initial_raw = raw_resolved.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Sweep::new(initial.clone(), look_watch, theme_for_view.clone(), lang_for_view.clone(), window, cx))
+                cx.new(|cx| Sweep::new(initial.clone(), initial_raw.clone(), look_watch, theme_for_view.clone(), lang_for_view.clone(), window, cx))
             })
             .detach_and_log_err(cx);
         });
+}
+
+
+/// Writes or removes the HKCU Run value that starts RustySweep when Noah signs in.
+pub fn set_autostart(on: bool) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+        };
+        let Ok(exe) = std::env::current_exe() else { return };
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+        let name = wide("RustySweep");
+        unsafe {
+            let mut key = std::ptr::null_mut();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_SET_VALUE, &mut key) != 0 {
+                return;
+            }
+            if on {
+                let quoted = format!("\"{}\"", exe.display());
+                let data = wide(&quoted);
+                RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, data.as_ptr() as *const u8, (data.len() * 2) as u32);
+            } else {
+                RegDeleteValueW(key, name.as_ptr());
+            }
+            RegCloseKey(key);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
+
+/// Chosen day (1 Mon .. 7 Sun) and hour for the weekly clean, defaults Sunday noon.
+pub fn schedule_time(s: &rs_core::settings::Settings) -> (u8, u8) {
+    (s.schedule_day.unwrap_or(7).clamp(1, 7), s.schedule_hour.unwrap_or(12).min(23))
 }
 
 fn sync_kit_theme(cx: &mut App, p: &Palette) {
@@ -377,12 +475,23 @@ fn button(
             p.accent_text,
             div()
                 .id(ElementId::Name(id.into()))
-                .bg(p.accent)
-                .border_color(p.accent)
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(Hsla { l: (p.accent.l + 0.09).min(1.0), ..p.accent }, 0.0),
+                    linear_color_stop(Hsla { l: (p.accent.l - 0.045).max(0.0), ..p.accent }, 1.0),
+                ))
+                .border_color(Hsla { l: 1.0, a: 0.35, ..p.accent })
                 .text_color(p.accent_text)
                 .font_weight(FontWeight::SEMIBOLD)
-                .hover(|s| s.opacity(0.9))
-                .active(|s| s.opacity(0.82)),
+                .when(p.glow, |d| {
+                    d.shadow(vec![
+                        BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., 0.20)),
+                        BoxShadow::new(px(0.), px(4.0 * z), Hsla { a: if p.dark { 0.40 } else { 0.30 }, ..p.accent })
+                            .blur_radius(px(12.0 * z)),
+                    ])
+                })
+                .hover(|s| s.opacity(0.94))
+                .active(|s| s.opacity(0.84)),
         ),
         Btn::Quiet => (
             p.text,
@@ -391,6 +500,7 @@ fn button(
                 .bg(p.hover)
                 .border_color(p.border_strong)
                 .text_color(p.text)
+                .when(p.glow, |d| d.shadow(vec![BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., if p.dark { 0.28 } else { 0.08 }))]))
                 .hover(|s| s.bg(p.pressed))
                 .active(|s| s.opacity(0.85)),
         ),
@@ -410,7 +520,7 @@ fn button(
         .items_center()
         .justify_center()
         .gap(px(7.0 * z))
-        .rounded(px(8.0))
+        .rounded(px(9.0))
         .border_1()
         .text_size(px(font * z))
         .whitespace_nowrap()
@@ -429,10 +539,119 @@ fn icon(path: &'static str, size_px: f32, color: Hsla) -> Icon {
     Icon::default().path(path).with_size(px(size_px)).text_color(color)
 }
 
+/// Tabular figures, so the numbers line up column to column and do not jitter while they count.
+fn tnum() -> FontFeatures {
+    FontFeatures::new([(FontFeatureTag::expect_valid(*b"tnum"), 1)])
+}
+
+fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let (x, y): (Rgba, Rgba) = (a.into(), b.into());
+    let w = |u: f32, v: f32| u + (v - u) * t;
+    Rgba { r: w(x.r, y.r), g: w(x.g, y.g), b: w(x.b, y.b), a: w(x.a, y.a) }.into()
+}
+
+/// The card ground: card_bg with a wash of the accent at the top that fades out over the top
+/// half. It is painted into the background itself, so it fits any card height on any tab.
+fn card_bg(p: Palette) -> Background {
+    if !p.glow {
+        return p.card_bg.into();
+    }
+    let t = if p.dark { 0.15 } else { 0.065 };
+    let top = mix(p.card_bg, p.accent, t);
+    linear_gradient(172., linear_color_stop(top, 0.0), linear_color_stop(p.card_bg, 0.55))
+}
+
+/// A layered shadow for the cards: tight contact line, wide soft lift, and for the hero card a
+/// faint wash of the accent. HyperGlass still draws its own rim on top; this just gives every
+/// surface weight. Light looks take a lighter hand.
+fn card_shadow(p: Palette, glow: bool, z: f32) -> Vec<BoxShadow> {
+    if !p.glow {
+        return Vec::new();
+    }
+    let dark = p.dark;
+    let mut v = vec![
+        BoxShadow::new(px(0.), px(1.0 * z), hsla(0., 0., 0., if dark { 0.35 } else { 0.08 })),
+        BoxShadow::new(px(0.), px(10.0 * z), hsla(0., 0., 0., if dark { 0.26 } else { 0.07 })).blur_radius(px(24.0 * z)),
+    ];
+    if glow {
+        v.push(
+            BoxShadow::new(px(0.), px(2.0 * z), Hsla { a: if dark { 0.20 } else { 0.14 }, ..p.accent })
+                .blur_radius(px(22.0 * z))
+                .spread_radius(px(-4.0 * z)),
+        );
+    }
+    v
+}
+
+/// A list row that cascades in a beat behind the one above it.
+fn stagger(p: Palette, idx: usize, row: Div) -> AnyElement {
+    if p.fx {
+        let ms = 190 + (idx as u64).min(14) * 26;
+        row.with_animation(("rs-stagger", idx), Animation::new(Duration::from_millis(ms)), |el, d| el.opacity(d.clamp(0.0, 1.0)))
+            .into_any_element()
+    } else {
+        row.into_any_element()
+    }
+}
+
+/// Fades a freshly mounted page in over a quarter of a second.
+/// One page coming in (rustyfiles navigation): 220 ms, the fade leads through the first 45% and
+/// the body then rises the last 24 px on the decelerate curve, so a tab switch lands softly.
+fn fade_page(p: Palette, id: &'static str, el: AnyElement) -> AnyElement {
+    let base = v_flex().flex_1().min_h(px(0.0)).w_full();
+    if p.fx {
+        base.with_animation(
+            id,
+            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+            |e, d| {
+                let t = d.clamp(0.0, 1.0);
+                let fade = (t / 0.45).clamp(0.0, 1.0);
+                let slide = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
+                let rest = (1.0 - slide).powi(3);
+                e.opacity(1.0 - (1.0 - fade) * (1.0 - fade)).mt(px(24.0 * rest))
+            },
+        )
+        .child(el)
+        .into_any_element()
+    } else {
+        base.child(el).into_any_element()
+    }
+}
+
+/// A bar of accent light that sweeps left to right forever, for work in progress.
+fn sweep_line(p: Palette) -> AnyElement {
+    if !p.fx {
+        return h_flex()
+            .w_full()
+            .h(px(2.0))
+            .rounded(px(1.0))
+            .bg(Hsla { a: 0.22, ..p.accent })
+            .into_any_element();
+    }
+    let a = p.accent;
+    let soft = Hsla { a: 0.0, ..a };
+    h_flex()
+        .w_full()
+        .h(px(2.0))
+        .rounded(px(1.0))
+        .overflow_hidden()
+        .bg(Hsla { a: 0.10, ..a })
+        .with_animation("rs-sweep", Animation::new(Duration::from_millis(1300)).repeat(), move |el, d| {
+            el.child(
+                div()
+                    .h_full()
+                    .w(relative(0.34))
+                    .ml(relative(d * 1.34 - 0.34))
+                    .bg(linear_gradient(90., linear_color_stop(soft, 0.), linear_color_stop(Hsla { a: 0.95, ..a }, 0.6))),
+            )
+        })
+        .into_any_element()
+}
+
 // ------------------------------------------------------------------------ the view ----
 
 impl Sweep {
-    fn new(look: Look, look_watch: Watch, theme_arg: Option<String>, lang_arg: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(look: Look, raw_look: Look, look_watch: Watch, theme_arg: Option<String>, lang_arg: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings_path = settings_path();
         let settings = Settings::load(&settings_path);
         let p = match settings.accent.as_deref().and_then(palette::parse_hex) {
@@ -442,6 +661,7 @@ impl Sweep {
         let mut this = Sweep {
             focus: cx.focus_handle(),
             look,
+            raw_look,
             p,
             look_watch,
             theme_arg,
@@ -473,6 +693,7 @@ impl Sweep {
             mem_polling: false,
             startup: None,
             startup_error: None,
+            startup_icons: HashMap::new(),
             scheduled: schedule::installed(),
             schedule_error: None,
             large: None,
@@ -480,8 +701,24 @@ impl Sweep {
             drives: usage::fixed_drives(),
             usage: None,
             usage_id: 0,
+            update_found: None,
+            export_note: None,
+            whats_new: None,
         };
+        let prev = this.settings.last_version.clone();
+        if let Some(prev) = prev
+            && prev != rs_core::VERSION
+        {
+            this.whats_new = Some(release_notes(rs_core::VERSION));
+        }
+        if this.settings.last_version.as_deref() != Some(rs_core::VERSION) {
+            this.settings.last_version = Some(rs_core::VERSION.to_string());
+            let _ = this.settings.save(&this.settings_path);
+        }
         this.begin_scan(cx);
+        if this.settings.update_check {
+            this.check_updates(cx);
+        }
         // look.json is followed while the window is open; the file is small and this costs nothing
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -498,12 +735,13 @@ impl Sweep {
         // before the update still names the old copy: point it at this one, off the window thread
         if this.scheduled {
             let exe = std::env::current_exe().ok();
+            let (sd, sh) = schedule_time(&this.settings);
             cx.spawn(async move |this, cx| {
                 let Some(exe) = exe else { return };
                 let (result, now) = cx
                     .background_executor()
                     .spawn(async move {
-                        let result = schedule::refresh(&exe);
+                        let result = schedule::refresh_at(&exe, sd, sh);
                         (result, schedule::installed())
                     })
                     .await;
@@ -703,7 +941,8 @@ impl Sweep {
         } else {
             match std::env::current_exe() {
                 Ok(exe) => {
-                    if let Err(e) = schedule::enable(&exe) {
+                    let (sd, sh) = schedule_time(&self.settings);
+                    if let Err(e) = schedule::enable_at(&exe, sd, sh) {
                         self.schedule_error = Some(e);
                     }
                 }
@@ -736,7 +975,15 @@ impl Sweep {
     }
 
     fn reload_startup(&mut self) {
-        self.startup = Some(startup::list());
+        let entries = startup::list();
+        for e in &entries {
+            if !self.startup_icons.contains_key(&e.command)
+                && let Some(icon) = crate::icons::for_command(&e.command)
+            {
+                self.startup_icons.insert(e.command.clone(), icon);
+            }
+        }
+        self.startup = Some(entries);
     }
 
     /// Switches one of your own entries the way Task Manager does. The list is read again from
@@ -877,7 +1124,9 @@ impl Sweep {
                 look::fallback(self.theme_arg.as_deref(), system_dark, build)
             }
         };
-        i18n::set_language(new_look.language.as_deref().or(self.lang_arg.as_deref()));
+        self.raw_look = new_look.clone();
+        let new_look = look::theme_override(new_look, self.settings.theme.as_deref(), build);
+        i18n::set_language(self.settings.language.as_deref().or(new_look.language.as_deref()).or(self.lang_arg.as_deref()));
         Theme::change(if new_look.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
         let shown = self.glass_shown;
         let mut base = new_look.palette;
@@ -912,7 +1161,11 @@ impl Sweep {
         if let Some(hex) = self.settings.accent.as_deref().and_then(palette::parse_hex) {
             base = base.with_accent(hex);
         }
-        if glass_shown { base.over_glass(self.look.surface) } else { base }
+        let mut out = if glass_shown { base.over_glass(self.look.surface) } else { base };
+        let anim = self.settings.anim.as_deref().unwrap_or(if self.settings.reduced { "off" } else { "full" });
+        out.fx = anim != "off";
+        out.glow = anim == "full";
+        out
     }
 
     /// The light catching the top edge of a pane over the glass (rustyfiles' glass look); over
@@ -938,29 +1191,41 @@ impl Sweep {
     /// faint line of its own colour with the travelling piece on top of it.
     fn scan_frame(p: Palette) -> AnyElement {
         let a = p.accent;
-        let soft = Hsla { a: 0.16, ..a };
+        let head = Hsla { l: (a.l + 0.10).min(1.0), a: 1.0, ..a };
+        let soft = Hsla { a: 0.13, ..a };
         let none = Hsla { a: 0.0, ..a };
-        const SEG: f32 = 0.26;
+        // the comet is a little longer and the lap a little slower than before, so the light
+        // reads as a search rather than a blink; a corner flares as the head turns it
+        const SEG: f32 = 0.36;
+        fn dot(c: f32, a: Hsla, head: Hsla) -> Div {
+            div()
+                .absolute()
+                .w(px(6.0))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(Hsla { a: c * 0.9, ..head })
+                .shadow(vec![BoxShadow::new(px(0.), px(0.), Hsla { a: c * 0.85, ..a }).blur_radius(px(11.0))])
+        }
         div()
             .absolute()
             .top(px(0.))
             .left(px(0.))
             .size_full()
-            .with_animation("rs-scan-frame", Animation::new(Duration::from_millis(1500)).repeat(), move |el, delta| {
+            .with_animation("rs-scan-frame", Animation::new(Duration::from_millis(2000)).repeat(), move |el, delta| {
                 let pos = delta * 4.0;
                 // how bright edge `i` is, and where along it the piece sits (0..1, a little off either end)
                 let shade = |i: f32| -> (f32, f32) {
                     let local = pos - i;
-                    let alpha = if local < -0.15 || local > 1.15 {
+                    let alpha = if local < -0.16 || local > 1.16 {
                         0.0
                     } else if local < 0.0 {
-                        1.0 + local / 0.15
+                        1.0 + local / 0.16
                     } else if local > 1.0 {
-                        1.0 - (local - 1.0) / 0.15
+                        1.0 - (local - 1.0) / 0.16
                     } else {
                         1.0
                     };
-                    (local.clamp(-SEG, 1.0), alpha.clamp(0.0, 1.0) * 0.92)
+                    (local.clamp(-SEG, 1.0), alpha.clamp(0.0, 1.0))
                 };
                 let (t, ta) = shade(0.0);
                 let (r, ra) = shade(1.0);
@@ -971,7 +1236,7 @@ impl Sweep {
                     .top(px(0.))
                     .left(px(0.))
                     .right(px(0.))
-                    .h(px(2.0))
+                    .h(px(2.4))
                     .bg(soft)
                     .overflow_hidden()
                     .child(
@@ -981,14 +1246,14 @@ impl Sweep {
                             .h_full()
                             .w(relative(SEG))
                             .left(relative(t))
-                            .bg(linear_gradient(90., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: ta, ..a }, 1.))),
+                            .bg(linear_gradient(90., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: ta, ..head }, 1.))),
                     );
                 let right = div()
                     .absolute()
                     .top(px(0.))
                     .right(px(0.))
                     .bottom(px(0.))
-                    .w(px(2.0))
+                    .w(px(2.4))
                     .bg(soft)
                     .overflow_hidden()
                     .child(
@@ -998,14 +1263,14 @@ impl Sweep {
                             .w_full()
                             .h(relative(SEG))
                             .top(relative(r))
-                            .bg(linear_gradient(180., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: ra, ..a }, 1.))),
+                            .bg(linear_gradient(180., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: ra, ..head }, 1.))),
                     );
                 let bottom = div()
                     .absolute()
                     .bottom(px(0.))
                     .left(px(0.))
                     .right(px(0.))
-                    .h(px(2.0))
+                    .h(px(2.4))
                     .bg(soft)
                     .overflow_hidden()
                     .child(
@@ -1015,14 +1280,14 @@ impl Sweep {
                             .h_full()
                             .w(relative(SEG))
                             .right(relative(b))
-                            .bg(linear_gradient(270., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: ba, ..a }, 1.))),
+                            .bg(linear_gradient(270., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: ba, ..head }, 1.))),
                     );
                 let left = div()
                     .absolute()
                     .top(px(0.))
                     .left(px(0.))
                     .bottom(px(0.))
-                    .w(px(2.0))
+                    .w(px(2.4))
                     .bg(soft)
                     .overflow_hidden()
                     .child(
@@ -1032,9 +1297,30 @@ impl Sweep {
                             .w_full()
                             .h(relative(SEG))
                             .bottom(relative(l))
-                            .bg(linear_gradient(0., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: la, ..a }, 1.))),
+                            .bg(linear_gradient(0., linear_color_stop(none, 0.), linear_color_stop(Hsla { a: la, ..head }, 1.))),
                     );
-                el.child(top).child(right).child(bottom).child(left)
+                // the corner nearest the head catches the light
+                let turn = (1.0 - (pos - pos.round()).abs() / 0.42).clamp(0.0, 1.0);
+                let corner = |top_amt: Option<f32>, left_amt: Option<f32>| {
+                    let mut d = dot(turn, a, head);
+                    d = match top_amt {
+                        Some(v) => d.top(px(v)),
+                        None => d.bottom(px(-1.0)),
+                    };
+                    d = match left_amt {
+                        Some(v) => d.left(px(v)),
+                        None => d.right(px(-1.0)),
+                    };
+                    d.bg(Hsla { a: turn * 0.9, ..head })
+                };
+                el.child(top)
+                    .child(right)
+                    .child(bottom)
+                    .child(left)
+                    .child(corner(Some(-1.0), Some(-1.0)))
+                    .child(corner(Some(-1.0), None))
+                    .child(corner(None, None))
+                    .child(corner(None, Some(-1.0)))
             })
             .into_any_element()
     }
@@ -1131,34 +1417,72 @@ impl Sweep {
     /// The weekly clean switch at the foot of the Disk card.
     fn schedule_row(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p;
-        let label = if self.scheduled {
-            t("Stop the weekly clean", "Haftalık temizliği durdur", "Wöchentliche Bereinigung beenden", "Detener la limpieza semanal", "매주 정리 끄기")
+        let on = self.scheduled;
+        let label = if on {
+            t("Every Sunday at noon", "Her pazar öğlen", "Jeden Sonntag um 12 Uhr", "Domingos al mediodía", "매주 일요일 정오")
         } else {
-            t("Clean every Sunday", "Her pazar temizle", "Jeden Sonntag bereinigen", "Limpiar todos los domingos", "매주 일요일 정리")
-        };
-        let note = if self.scheduled {
-            t(
-                "Windows runs RustySweep every Sunday at noon.",
-                "Windows her pazar öğlen RustySweep'i çalıştırır.",
-                "Windows startet RustySweep jeden Sonntag um 12 Uhr.",
-                "Windows ejecuta RustySweep todos los domingos al mediodía.",
-                "Windows가 매주 일요일 정오에 RustySweep을 실행해요.",
-            )
-        } else {
-            t(
-                "Let Windows clean the recommended caches every Sunday at noon.",
-                "Windows her pazar öğlen önerilen önbellekleri temizlesin.",
-                "Windows soll jeden Sonntag um 12 Uhr die empfohlenen Caches bereinigen.",
-                "Deja que Windows limpie las cachés recomendadas cada domingo al mediodía.",
-                "매주 일요일 정오에 Windows가 추천 캐시를 정리하게 해요.",
-            )
+            t("Clean every Sunday", "Her pazar temizle", "Jeden Sonntag bereinigen", "Limpiar los domingos", "매주 일요일 정리")
         };
         let on_schedule = cx.listener(|this, _: &ClickEvent, _w, cx| this.toggle_schedule(cx));
-        let mut row = h_flex()
-            .items_center()
-            .gap(px(6.0 * z))
-            .child(button("rs-schedule", label, Btn::Ghost, None, true, z, p, on_schedule))
-            .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(note));
+        // sliding pill, same control as Startup and Settings; the knob glides, the track glows when on
+        let knob = div()
+            .absolute()
+            .top(px(2.0 * z))
+            .size(px(14.0 * z))
+            .rounded_full()
+            .bg(if on { p.accent_text } else { p.text_secondary });
+        let knob: AnyElement = if p.fx {
+            knob.with_animation(ElementId::Name(format!("rs-sw-sched-{on}").into()), Animation::new(Duration::from_millis(180)), move |el, d| {
+                let x = if on { 3.0 + d * 18.0 } else { 21.0 - d * 18.0 };
+                el.left(px(x * z))
+            })
+            .into_any_element()
+        } else {
+            knob.left(px((if on { 21.0 } else { 3.0 }) * z)).into_any_element()
+        };
+        let track = h_flex()
+            .id(ElementId::Name("rs-schedule".into()))
+            .relative()
+            .cursor_pointer()
+            .w(px(38.0 * z))
+            .h(px(18.0 * z))
+            .rounded_full()
+            .bg(if on {
+                linear_gradient(
+                    180.,
+                    linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                    linear_color_stop(p.accent, 1.0),
+                )
+            } else {
+                linear_gradient(180., linear_color_stop(p.tile_bg, 0.), linear_color_stop(p.tile_bg, 1.))
+            })
+            .border_1()
+            .border_color(if on { Hsla { a: 0.55, ..p.accent } } else { p.border_strong })
+            .when(on && p.glow, |d| {
+                d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.45, ..p.accent }).blur_radius(px(8.0 * z))])
+            })
+            .hover(|s| s.border_color(Hsla { a: 0.6, ..p.accent }))
+            .on_click(on_schedule)
+            .child(knob);
+        let mut row = h_flex().items_center().gap(px(7.0 * z)).child(track).child(
+            div()
+                .text_size(px(11.5 * z))
+                .text_color(if on { p.text } else { p.text_secondary })
+                .child(label),
+        );
+        if on {
+            // a quiet sparkle breathes beside the label while the weekly clean is armed
+            let sp = icon(ICON_SPARKLES, 13.0 * z, p.accent);
+            row = row.child(if p.fx {
+                sp.with_animation("rs-sched-spark", Animation::new(Duration::from_millis(2200)).repeat(), move |el, d| {
+                    let t = (d * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+                    el.opacity(0.35 + 0.65 * t)
+                })
+                .into_any_element()
+            } else {
+                sp.into_any_element()
+            });
+        }
         if let Some(err) = &self.schedule_error {
             row = row.child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(err.clone()));
         }
@@ -1172,13 +1496,16 @@ impl Sweep {
         let card = v_flex()
             .w_full()
             .rounded(px(12.0))
-            .bg(p.card_bg)
+            .bg(card_bg(p))
             .border_1()
             .border_color(p.border)
-            .px(px(18.0 * z))
-            .py(px(14.0 * z))
-            .gap(px(10.0 * z))
-            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
+            .px(px(16.0 * z))
+            .py(px(12.0 * z))
+            .gap(px(8.0 * z))
+            .relative()
+            .overflow_hidden()
+            .shadow(card_shadow(p, true, z))
+            .when(p.glass, |d| d.child(Self::glass_edge(p)));
 
         let on_scan = cx.listener(|this, _: &ClickEvent, _w, cx| this.begin_scan(cx));
         let on_free = cx.listener(|this, _: &ClickEvent, _w, cx| {
@@ -1192,7 +1519,7 @@ impl Sweep {
             return card
                 .child(
                     div()
-                        .text_size(px(22.0 * z))
+                        .text_size(px(18.0 * z))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
                         .child(t("Scanning…", "Taranıyor…", "Wird gescannt…", "Analizando…", "스캔 중…")),
@@ -1210,7 +1537,7 @@ impl Sweep {
             return card
                 .child(
                     div()
-                        .text_size(px(20.0 * z))
+                        .text_size(px(18.0 * z))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
                         .child(t("Could not scan", "Taranamadı", "Scan fehlgeschlagen", "No se pudo analizar", "스캔할 수 없어요")),
@@ -1252,10 +1579,10 @@ impl Sweep {
                     h_flex()
                         .items_center()
                         .gap(px(10.0 * z))
-                        .child(icon(ICON_SPARKLES, 22.0 * z, p.accent))
+                        .child(icon(ICON_SPARKLES, 18.0 * z, p.accent))
                         .child(
                             div()
-                                .text_size(px(20.0 * z))
+                                .text_size(px(18.0 * z))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
                                 .child(t("Nothing to clean right now", "Şu an temizlenecek bir şey yok", "Gerade nichts zu bereinigen", "No hay nada que limpiar ahora mismo", "지금은 정리할 항목이 없어요")),
@@ -1321,15 +1648,17 @@ impl Sweep {
                                     .gap(px(8.0 * z))
                                     .child(
                                         div()
-                                            .text_size(px(34.0 * z))
+                                            .text_size(px(32.0 * z))
                                             .font_weight(FontWeight::SEMIBOLD)
+                                            .font_features(tnum())
                                             .text_color(p.text)
                                             .child(human(headline_bytes)),
                                     )
                                     .child(
                                         div()
                                             .pb(px(4.0 * z))
-                                            .text_size(px(14.0 * z))
+                                            .text_size(px(13.0 * z))
+                                            .font_features(tnum())
                                             .text_color(p.text_secondary)
                                             .child(headline_tail),
                                     ),
@@ -1337,6 +1666,7 @@ impl Sweep {
                             .child(
                                 div()
                                     .text_size(px(12.0 * z))
+                                    .font_features(tnum())
                                     .text_color(p.text_tertiary)
                                     .child(taken_line(picked_files, self.scan_secs)),
                             ),
@@ -1380,7 +1710,18 @@ impl Sweep {
             let files_done = pr.files.load(Ordering::Relaxed).min(self.cleaning_files_total);
             let mut track = h_flex().w_full().h(px(8.0 * z)).rounded(px(4.0)).overflow_hidden().bg(Hsla { a: 0.10, ..p.text });
             if fraction > 0.0 {
-                track = track.child(div().h_full().w(relative(fraction)).bg(p.accent));
+                track = track.child(
+                    div()
+                        .h_full()
+                        .w(relative(fraction))
+                        .rounded(px(4.0))
+                        .bg(linear_gradient(
+                            90.,
+                            linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                            linear_color_stop(p.accent, 1.0),
+                        ))
+                        .shadow(vec![BoxShadow::new(px(0.), px(0.), Hsla { a: 0.55, ..p.accent }).blur_radius(px(8.0 * z))]),
+                );
             }
             body = body
                 .child(
@@ -1443,61 +1784,68 @@ impl Sweep {
             body = body.child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.0 * z))
-                    .child(icon(ICON_PAUSE, 14.0 * z, p.text_secondary))
-                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(hint)),
+                    .gap(px(7.0 * z))
+                    .px(px(10.0 * z))
+                    .py(px(5.0 * z))
+                    .rounded_full()
+                    .bg(Hsla { a: if p.dark { 0.09 } else { 0.07 }, ..p.accent })
+                    .border_1()
+                    .border_color(Hsla { a: 0.22, ..p.accent })
+                    .child(icon(ICON_PAUSE, 13.0 * z, p.accent))
+                    .child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(hint)),
             );
         }
 
-        // the promise, in one quiet line
+        // the promise and, in the simple view, what is left out: one quiet line
+        let promise = t(
+            "Cache files only. Your files stay.",
+            "Yalnızca önbellek dosyaları. Dosyaların kalır.",
+            "Nur Cache-Dateien. Deine Dateien bleiben.",
+            "Solo caché. Tus archivos se quedan.",
+            "캐시 파일만. 내 파일은 그대로.",
+        );
+        let left_out = visible.iter().any(|f| !self.checked.contains(&f.item.id) && f.running.is_none());
+        let safety = if !self.advanced && left_out {
+            let left = t(
+                "Dev caches and the Recycle Bin left out",
+                "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda",
+                "Entwicklungscaches und Papierkorb außen vor",
+                "Cachés de desarrollo y Papelera fuera",
+                "개발 캐시와 휴지통은 제외",
+            );
+            format!("{promise}  ·  {left}")
+        } else {
+            promise.to_string()
+        };
         body = body.child(
             h_flex()
                 .items_center()
                 .gap(px(6.0 * z))
                 .child(icon(ICON_SHIELD, 14.0 * z, p.text_tertiary))
-                .child(
-                    div()
-                        .text_size(px(12.0 * z))
-                        .text_color(p.text_secondary)
-                        .child(t(
-                            "Only cache files. Bookmarks, passwords, history and your files stay.",
-                            "Yalnızca önbellek dosyaları. Yer imleri, parolalar, geçmiş ve dosyaların kalır.",
-                            "Nur Cache-Dateien. Lesezeichen, Passwörter, Verlauf und deine Dateien bleiben.",
-                            "Solo archivos de caché. Marcadores, contraseñas, historial y tus archivos se quedan.",
-                            "캐시 파일만 정리해요. 북마크, 비밀번호, 방문 기록과 내 파일은 그대로 남아요.",
-                        )),
-                ),
+                .child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(safety)),
         );
 
-        // in the simple view, say what is being left out; the tab just below is the way to see it
-        let left_out = visible.iter().any(|f| !self.checked.contains(&f.item.id) && f.running.is_none());
-        if !self.advanced && left_out {
-            body = body.child(
-                div()
-                    .pl(px(20.0 * z))
-                    .text_size(px(12.0 * z))
-                    .text_color(p.text_tertiary)
-                    .child(t(
-                        "Development caches and the Recycle Bin are left out.",
-                        "Geliştirme önbellekleri ve Geri Dönüşüm Kutusu dışarıda.",
-                        "Entwicklungswerkzeuge und der Papierkorb bleiben außen vor.",
-                        "Las cachés de desarrollo y la Papelera de reciclaje quedan fuera.",
-                        "개발 캐시와 휴지통은 제외되어 있어요.",
-                    )),
-            );
-        }
-        // what earlier cleans freed, added up from the clean log
+        // footer: what earlier cleans freed on the left, the weekly switch on the right
+        let mut foot = h_flex().w_full().items_center().gap(px(10.0 * z));
         if let Some(r) = &self.receipt {
-            body = body.child(
+            foot = foot.child(
                 div()
-                    .pl(px(20.0 * z))
                     .text_size(px(11.5 * z))
+                    .font_features(tnum())
                     .text_color(p.text_tertiary)
                     .child(receipt_line(r)),
             );
         }
-        body = body.child(self.schedule_row(z, cx));
-        body.into_any_element()
+        foot = foot.child(div().flex_1()).child(self.schedule_row(z, cx));
+        body = body.child(foot);
+        if p.fx {
+            body.with_animation(("rs-hero", headline_bytes), Animation::new(Duration::from_millis(260)), |el, d| {
+                el.opacity(d.clamp(0.0, 1.0))
+            })
+            .into_any_element()
+        } else {
+            body.into_any_element()
+        }
     }
 
     fn confirm_card(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1517,10 +1865,12 @@ impl Sweep {
             .px(px(18.0 * z))
             .py(px(12.0 * z))
             .rounded(px(12.0))
-            .bg(p.card_bg)
+            .bg(card_bg(p))
             .border_1()
             .border_color(Hsla { a: 0.55, ..p.accent })
-            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
+            .relative()
+            .shadow(card_shadow(p, true, z))
+            .when(p.glass, |d| d.child(Self::glass_edge(p)))
             .child(div().text_size(px(13.0 * z)).text_color(p.text).child(text))
             .child(
                 h_flex()
@@ -1575,22 +1925,27 @@ impl Sweep {
                 .text_color(p.text_tertiary)
                 .child(format!("{}: {}", t("Clean log", "Temizlik günlüğü", "Bereinigungsprotokoll", "Registro de limpieza", "정리 로그"), s.log.display())),
         );
-        Some(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap(px(10.0 * z))
-                .px(px(18.0 * z))
-                .py(px(12.0 * z))
-                .rounded(px(12.0))
-                .bg(p.card_bg)
-                .border_1()
-                .border_color(p.border)
-                .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
-                .child(div().pt(px(2.0)).child(icon(ICON_CHECK, 22.0 * z, p.accent)))
-                .child(col)
-                .into_any_element(),
-        )
+        let done = h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(10.0 * z))
+            .px(px(18.0 * z))
+            .py(px(12.0 * z))
+            .rounded(px(12.0))
+            .bg(card_bg(p))
+            .border_1()
+            .border_color(p.border)
+            .relative()
+            .shadow(card_shadow(p, false, z))
+            .when(p.glass, |d| d.child(Self::glass_edge(p)))
+            .child(div().pt(px(2.0)).child(icon(ICON_CHECK, 22.0 * z, p.accent)))
+            .child(col);
+        Some(if p.fx {
+            done.with_animation("rs-outcome", Animation::new(Duration::from_millis(340)), |el, d| el.opacity(d.clamp(0.0, 1.0)))
+                .into_any_element()
+        } else {
+            done.into_any_element()
+        })
     }
 
     fn page_nav(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1610,39 +1965,77 @@ impl Sweep {
             this.page = Page::Settings;
             cx.notify();
         });
-        let tab = |id: &'static str, label: &'static str, active: bool, click: ClickHandler| -> AnyElement {
+        let tab = |id: &'static str, glyph: &'static str, label: &'static str, active: bool, click: ClickHandler| -> AnyElement {
             let base = div()
                 .id(ElementId::Name(id.into()))
                 .h(px(28.0 * z))
                 .px(px(12.0 * z))
                 .flex()
                 .items_center()
-                .rounded(px(6.0))
+                .rounded(px(7.0))
+                .gap(px(5.0 * z))
+                .border_1()
                 .text_size(px(12.5 * z))
                 .cursor_pointer()
                 .tab_index(0)
                 .on_click(click)
+                .child(icon(glyph, 13.5 * z, p.text_secondary))
                 .child(label);
             if active {
-                base.bg(Hsla { a: if p.dark { 0.16 } else { 0.14 }, ..p.text }).text_color(p.text).font_weight(FontWeight::SEMIBOLD).into_any_element()
+                base.bg(Hsla { a: if p.dark { 0.17 } else { 0.13 }, ..p.accent })
+                    .border_color(Hsla { a: if p.dark { 0.32 } else { 0.28 }, ..p.accent })
+                    .when(p.glow, |d| {
+                        d.shadow(vec![
+                            BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., if p.dark { 0.30 } else { 0.08 })),
+                            BoxShadow::new(px(0.), px(2.0), Hsla { a: if p.dark { 0.22 } else { 0.14 }, ..p.accent }).blur_radius(px(8.0)),
+                        ])
+                    })
+                    .text_color(p.text)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .into_any_element()
             } else {
-                base.text_color(p.text_secondary).hover(|s| s.text_color(p.text).bg(p.hover)).into_any_element()
+                base.border_color(Hsla { a: 0.0, ..p.border })
+                    .text_color(p.text_secondary)
+                    .hover(|s| s.text_color(p.text).bg(p.hover))
+                    .into_any_element()
             }
         };
         let seg = h_flex()
             .gap(px(2.0))
             .p(px(2.0))
-            .rounded(px(8.0))
+            .rounded(px(9.0))
             .bg(p.hover)
             .border_1()
             .border_color(p.border)
-            .child(tab("rs-page-disk", t("Disk", "Disk", "Datenträger", "Disco", "디스크"), self.page == Page::Disk, Box::new(on_disk)))
-            .child(tab("rs-page-usage", t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량"), self.page == Page::Usage, Box::new(on_usage)))
-            .child(tab("rs-page-large", t("Large files", "Büyük dosyalar", "Große Dateien", "Archivos grandes", "큰 파일"), self.page == Page::Large, Box::new(on_large)))
-            .child(tab("rs-page-memory", t("Memory", "Bellek", "Arbeitsspeicher", "Memoria", "메모리"), self.page == Page::Memory, Box::new(on_memory)))
-            .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)))
-            .child(tab("rs-page-settings", t("Settings", "Ayarlar", "Einstellungen", "Ajustes", "설정"), self.page == Page::Settings, Box::new(on_settings)));
-        h_flex().w_full().items_center().child(seg).child(div().flex_1()).into_any_element()
+            .child(tab("rs-page-disk", ICON_DISK, t("Disk", "Disk", "Datenträger", "Disco", "디스크"), self.page == Page::Disk, Box::new(on_disk)))
+            .child(tab("rs-page-usage", ICON_USAGE, t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량"), self.page == Page::Usage, Box::new(on_usage)))
+            .child(tab("rs-page-large", ICON_LARGE, t("Large files", "Büyük dosyalar", "Große Dateien", "Archivos grandes", "큰 파일"), self.page == Page::Large, Box::new(on_large)))
+            .child(tab("rs-page-memory", ICON_MEMORY, t("Memory", "Bellek", "Arbeitsspeicher", "Memoria", "메모리"), self.page == Page::Memory, Box::new(on_memory)))
+            .child(tab("rs-page-startup", ICON_STARTUP, t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)));
+        // Settings sits apart at the right end, behind a gear, rather than as a sixth tab in the row
+        let settings_on = self.page == Page::Settings;
+        let gear = h_flex()
+            .id(ElementId::Name("rs-page-settings".into()))
+            .h(px(28.0 * z))
+            .px(px(10.0 * z))
+            .gap(px(5.0 * z))
+            .items_center()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(if settings_on { p.accent } else { p.border })
+            .bg(if settings_on { Hsla { a: 0.16, ..p.text } } else { p.hover })
+            .cursor_pointer()
+            .tab_index(0)
+            .on_click(on_settings)
+            .child(icon(ICON_SETTINGS, 14.0 * z, if settings_on { p.accent } else { p.text_secondary }))
+            .child(
+                div()
+                    .text_size(px(12.5 * z))
+                    .font_weight(if settings_on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                    .text_color(if settings_on { p.text } else { p.text_secondary })
+                    .child(t("Settings", "Ayarlar", "Einstellungen", "Ajustes", "설정")),
+            );
+        h_flex().w_full().items_center().child(seg).child(div().flex_1()).child(gear).into_any_element()
     }
 
     fn tabs_row(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1670,16 +2063,24 @@ impl Sweep {
                 .px(px(12.0 * z))
                 .flex()
                 .items_center()
-                .rounded(px(6.0))
+                .rounded(px(7.0))
+                .border_1()
                 .text_size(px(12.5 * z))
                 .cursor_pointer()
                 .tab_index(0)
                 .on_click(click)
                 .child(label);
             if active {
-                base.bg(Hsla { a: if p.dark { 0.16 } else { 0.14 }, ..p.text }).text_color(p.text).font_weight(FontWeight::SEMIBOLD).into_any_element()
+                base.bg(Hsla { a: if p.dark { 0.17 } else { 0.13 }, ..p.accent })
+                    .border_color(Hsla { a: if p.dark { 0.32 } else { 0.28 }, ..p.accent })
+                    .text_color(p.text)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .into_any_element()
             } else {
-                base.text_color(p.text_secondary).hover(|s| s.text_color(p.text).bg(p.hover)).into_any_element()
+                base.border_color(Hsla { a: 0.0, ..p.border })
+                    .text_color(p.text_secondary)
+                    .hover(|s| s.text_color(p.text).bg(p.hover))
+                    .into_any_element()
             }
         };
         // the active tab still needs its label; the branch above only shapes it
@@ -1804,7 +2205,10 @@ impl Sweep {
                     .min_h(px(40.0 * z))
                     .rounded(px(8.0))
                     .bg(p.tile_bg)
-                    .hover(|s| s.bg(p.hover));
+                    .hover(move |s| {
+                        let s = s.bg(p.hover);
+                        if p.glow { s.shadow_xs() } else { s }
+                    });
                 if self.advanced {
                     let id = r.ids.first().cloned().unwrap_or_default();
                     let id2 = id.clone();
@@ -1827,60 +2231,81 @@ impl Sweep {
                     row = row.child(icon(ICON_CHECK, 16.0 * z, p.accent));
                 }
                 let title_color = if excl { p.text_tertiary } else if r.running { p.text_secondary } else { p.text };
-                let mut name = v_flex()
+                // status by symbol, not sentence: amber pause badge when open, accent tick when ready
+                let badge = |ic: &'static str, c: Hsla| -> AnyElement {
+                    h_flex()
+                        .size(px(28.0 * z))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.0))
+                        .bg(Hsla { a: 0.13, ..c })
+                        .border_1()
+                        .border_color(Hsla { a: 0.30, ..c })
+                        .child(icon(ic, 15.0 * z, c))
+                        .into_any_element()
+                };
+                let name = h_flex()
                     .flex_1()
                     .min_w(px(0.0))
-                    .gap(px(1.0))
-                    .child(div().text_size(px(13.0 * z)).text_color(title_color).child(r.title.clone()));
-                if excl {
-                    name = name.child(
-                        div()
-                            .text_size(px(11.5 * z))
-                            .text_color(p.text_tertiary)
-                            .child(t("Never cleaned, as you asked", "İstediğin gibi hiç temizlenmez", "Wird nie bereinigt, wie gewünscht", "Nunca se limpia, como pediste", "요청하신 대로 정리하지 않아요")),
-                    );
-                } else if r.running {
-                    name = name.child(
-                        div()
-                            .text_size(px(11.5 * z))
-                            .text_color(p.text_tertiary)
-                            .child(t("Open right now, skipped", "Şu an açık, atlanır", "Gerade geöffnet, übersprungen", "Abierto ahora mismo, se omite", "현재 실행 중이라 건너뜀")),
-                    );
-                }
+                    .items_center()
+                    .gap(px(9.0 * z))
+                    .child(div().text_size(px(13.0 * z)).text_color(title_color).whitespace_nowrap().overflow_hidden().child(r.title.clone()))
+                    .child(if excl {
+                        badge(ICON_LOCK, Hsla { l: (p.accent.l + 0.05).min(1.0), ..p.accent })
+                    } else if r.running {
+                        badge(ICON_PAUSE, Hsla { h: 0.10, s: 0.78, l: 0.66, a: 1.0 })
+                    } else {
+                        badge(ICON_CHECK, p.accent)
+                    });
                 row = row
                     .child(name)
                     .child(
                         div()
-                            .w(px(88.0 * z))
+                            .w(px(80.0 * z))
                             .flex()
                             .justify_end()
                             .text_size(px(12.5 * z))
+                            .font_features(tnum())
                             .text_color(if excl { p.text_tertiary } else { p.text_secondary })
+                            .whitespace_nowrap()
                             .child(human(r.bytes)),
                     );
-                // "Never clean this" at the end of every row: the cache is left out of the number,
-                // out of Recommended and never cleaned, and the choice is kept for next time.
+                // lock toggle at the end of every row: locked and glowing means never cleaned, and
+                // the choice is kept for next time. No sentence needed.
                 let toggle_ids = r.ids.clone();
                 let view3 = view.clone();
-                let toggle_label = if excl {
-                    t("Clean it again", "Yeniden temizle", "Wieder bereinigen", "Limpiar de nuevo", "다시 포함")
+                let excl_now = excl;
+                let lock_px = px(28.0 * z);
+                let lock_icon = icon(ICON_LOCK, 14.0 * z, if excl_now { p.accent } else { p.text_tertiary });
+                let lock_icon: AnyElement = if p.fx {
+                    lock_icon
+                        .with_animation(
+                            ElementId::Name(format!("rs-never-{}-{excl_now}", r.ids.join("|")).into()),
+                            Animation::new(Duration::from_millis(190)),
+                            |el, d| el.opacity(0.45 + 0.55 * d.clamp(0.0, 1.0)),
+                        )
+                        .into_any_element()
                 } else {
-                    t("Never clean this", "Bunu hiç temizleme", "Nie bereinigen", "No limpiar esto nunca", "정리에서 제외")
+                    lock_icon.into_any_element()
                 };
                 row = row.child(
-                    div()
+                    h_flex()
                         .id(ElementId::Name(format!("never-{}", r.ids.join("|")).into()))
-                        .h(px(26.0 * z))
-                        .px(px(8.0 * z))
+                        .size(lock_px)
                         .flex()
                         .items_center()
-                        .rounded(px(6.0))
-                        .text_size(px(11.5 * z))
-                        .whitespace_nowrap()
+                        .justify_center()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(if excl_now { Hsla { a: 0.45, ..p.accent } } else { Hsla { a: 0.0, ..p.border } })
+                        .bg(if excl_now { Hsla { a: 0.14, ..p.accent } } else { Hsla { a: 0.0, ..p.hover } })
+                        .when(excl_now && p.glow, |d| {
+                            d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.35, ..p.accent }).blur_radius(px(8.0 * z))])
+                        })
                         .cursor_pointer()
-                        .text_color(if excl { p.accent } else { p.text_tertiary })
-                        .hover(|s| s.bg(p.hover).text_color(p.text))
-                        .child(toggle_label)
+                        .hover(|s| s.bg(Hsla { a: 0.10, ..p.hover }).border_color(Hsla { a: 0.35, ..p.border_strong }))
+                        .child(lock_icon)
                         .on_click(move |_, _, cx| {
                             view3.update(cx, |this, cx| this.toggle_excluded(&toggle_ids, cx));
                         }),
@@ -1910,10 +2335,11 @@ impl Sweep {
             .min_h(px(0.))
             .w_full()
             .rounded(px(12.0))
-            .bg(p.card_bg)
+            .bg(card_bg(p))
             .border_1()
             .border_color(p.border)
-            .when(p.glass, |d| d.shadow_lg().child(Self::glass_edge(p)))
+            .shadow(card_shadow(p, false, z))
+            .when(p.glass, |d| d.child(Self::glass_edge(p)))
             .relative()
             .overflow_hidden()
             .child(
@@ -1926,6 +2352,74 @@ impl Sweep {
             )
             .child(Self::list_fade(p))
             .into_any_element()
+    }
+}
+
+
+impl Sweep {
+    /// Drops the clean history and the saved Usage trees; the next scan starts a fresh receipt.
+    pub(in crate::app) fn clear_history(&mut self) {
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(rs_core::ID);
+        for name in ["clean.log", "clean.1.log", "clean.receipt"] {
+            let _ = std::fs::remove_file(base.join(name));
+        }
+        if let Ok(dir) = std::fs::read_dir(&base) {
+            for e in dir.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.starts_with("usage-") && n.ends_with(".bin") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        self.receipt = None;
+        self.outcome = None;
+    }
+}
+
+
+impl Sweep {
+    /// Rewrites the weekly task at the chosen day and hour when it is on.
+    pub(in crate::app) fn reschedule(&mut self, cx: &mut Context<Self>) {
+        let _ = self.settings.save(&self.settings_path);
+        if self.scheduled
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let (d, h) = schedule_time(&self.settings);
+            if let Err(e) = schedule::enable_at(&exe, d, h) {
+                self.schedule_error = Some(e);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks GitHub for the latest release tag, only when the switch is on, and never blocks the UI.
+    pub(in crate::app) fn check_updates(&mut self, cx: &mut Context<Self>) {
+        self.update_found = None;
+        if !self.settings.update_check {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let out = cx
+                .background_executor()
+                .spawn(async move {
+                    std::process::Command::new("curl.exe")
+                        .args(["-s", "--max-time", "8", "https://api.github.com/repos/pham-noah/rustysweep/releases/latest"])
+                        .output()
+                        .ok()
+                        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+                        .and_then(|v| v.get("tag_name").and_then(|t| t.as_str()).map(str::to_string))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(tag) = out
+                    && tag.trim_start_matches('v') != rs_core::VERSION
+                {
+                    this.update_found = Some(tag);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -1963,16 +2457,19 @@ impl Render for Sweep {
                     .child(list)
                     .into_any_element()
             }
-            Page::Usage => self.usage_page(z, cx),
-            Page::Large => self.large_page(z, cx),
-            Page::Memory => self.memory_page(z),
-            Page::Startup => self.startup_page(z, view.clone()),
-            Page::Settings => self.settings_page(z, cx),
+            Page::Usage => fade_page(p, "rs-fade-usage", self.usage_page(z, cx)),
+            Page::Large => fade_page(p, "rs-fade-large", self.large_page(z, cx)),
+            Page::Memory => fade_page(p, "rs-fade-memory", self.memory_page(z)),
+            Page::Startup => fade_page(p, "rs-fade-startup", self.startup_page(z, view.clone())),
+            Page::Settings => fade_page(p, "rs-fade-settings", self.settings_page(z, cx)),
         };
         let titlebar_bg = self.titlebar_bg();
         let bar_fg = p.text_secondary;
 
-        let frame: Option<AnyElement> = self.scanning.then(|| Self::scan_frame(p));
+        // the rim light runs for whatever is busy: a scan, a clean, a Usage walk, a large-file walk
+        let usage_busy = self.usage.as_ref().is_some_and(|u| u.scanning);
+        let busy = self.scanning || self.cleaning || usage_busy || self.large_busy;
+        let frame: Option<AnyElement> = (busy && p.glow).then(|| Self::scan_frame(p));
         div()
             .relative()
             .size_full()
@@ -2008,6 +2505,35 @@ impl Render for Sweep {
                     .child(content),
             ),
             )
+            .children(self.whats_new.as_ref().map(|notes| {
+                let text = notes.replace("### ", "").replace("- ", "• ");
+                let close = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                    this.whats_new = None;
+                    cx.notify();
+                });
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(hsla(0.0, 0.0, 0.02, 0.62))
+                    .child(
+                        v_flex()
+                            .w(px(520.0))
+                            .max_h(px(480.0))
+                            .gap(px(10.0))
+                            .p(px(18.0))
+                            .rounded(px(14.0))
+                            .bg(p.card_bg)
+                            .border_1()
+                            .border_color(p.border)
+                            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(format!("{} {}", t("What's new in", "Yenilikler", "Neu in", "Novedades de", "새 소식"), rs_core::VERSION)))
+                            .child(div().id("rs-whats-new").flex_1().min_h(px(0.0)).overflow_y_scroll().text_size(px(12.0)).text_color(p.text_secondary).child(text))
+                            .child(button("rs-whats-new-close", t("Close", "Kapat", "Schließen", "Cerrar", "닫기"), Btn::Primary, None, true, 1.0, p, close)),
+                    )
+                    .into_any_element()
+            }))
             .children(frame)
     }
 }
