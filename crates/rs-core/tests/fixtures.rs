@@ -1032,7 +1032,7 @@ fn usage_totals_every_folder_orders_children_by_size_and_can_stop_early() {
 
     let progress = rs_core::usage::Progress::default();
     let cancel = AtomicBool::new(false);
-    let u = rs_core::usage::usage(&f.root, BUDGET, &progress, &cancel);
+    let u = rs_core::usage::usage(&f.root, BUDGET, &progress, &cancel, None);
     assert!(u.complete);
     // the root holds what its folders and its own file add up to
     assert_eq!(u.root().bytes, 1757);
@@ -1051,7 +1051,45 @@ fn usage_totals_every_folder_orders_children_by_size_and_can_stop_early() {
 
     // asking to stop before it starts returns the root alone, marked not complete
     let cancel = AtomicBool::new(true);
-    let stopped = rs_core::usage::usage(&f.root, BUDGET, &progress, &cancel);
+    let stopped = rs_core::usage::usage(&f.root, BUDGET, &progress, &cancel, None);
     assert!(!stopped.complete);
     assert_eq!(stopped.children(0).len(), 0);
+}
+
+#[test]
+fn usage_reuses_the_saved_tree_and_lists_only_what_changed() {
+    let f = Fixture::new("usage-cache");
+    let tree = f.path("tree");
+    fs::create_dir_all(tree.join("a/b")).unwrap();
+    let cache = f.path("cache");
+    fs::write(tree.join("a/b/one"), vec![0u8; 600]).unwrap();
+    fs::write(tree.join("top"), vec![0u8; 40]).unwrap();
+    let progress = rs_core::usage::Progress::default();
+    let cancel = AtomicBool::new(false);
+    let first = rs_core::usage::usage(&tree, BUDGET, &progress, &cancel, Some(&cache));
+    assert!(first.complete);
+    assert_eq!(first.root().bytes, 640);
+    assert!(fs::read_dir(&cache).unwrap().count() >= 1, "the tree is saved");
+
+    // add a file; the next walk must show it
+    fs::write(tree.join("a/b/two"), vec![0u8; 360]).unwrap();
+    let second = rs_core::usage::usage(&tree, BUDGET, &progress, &cancel, Some(&cache));
+    assert!(second.complete);
+    assert_eq!(second.root().bytes, 1000);
+    let a = second.children(0).iter().copied().find(|&i| second.node(i).name == "a").unwrap();
+    assert_eq!(second.node(a).bytes, 960);
+    assert_eq!(second.chain(a).len(), 2);
+    let b = second.children(a)[0];
+    assert_eq!((second.node(b).name.as_str(), second.node(b).bytes), ("b", 960));
+
+    // a corrupt saved tree is ignored; the walk is still right
+    for e in fs::read_dir(&cache).unwrap().flatten() {
+        fs::write(e.path(), b"junk").unwrap();
+    }
+    let third = rs_core::usage::usage(&tree, BUDGET, &progress, &cancel, Some(&cache));
+    assert!(third.complete);
+    assert_eq!(third.root().bytes, 1000);
+
+    // preview while idle: root children in the shared nodes list are gone once settled
+    assert!(progress.preview().is_empty());
 }
