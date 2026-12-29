@@ -26,6 +26,7 @@
   <img src="https://img.shields.io/badge/Rust-native-171717?style=for-the-badge&logo=rust&logoColor=white" alt="Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2EA44F?style=for-the-badge" alt="MIT License"></a>
   <a href="https://github.com/gelenmedya/rustyfiles"><img src="https://img.shields.io/badge/rustyfiles-add--on-232326?style=for-the-badge" alt="rustyfiles add-on"></a>
+  <a href="https://rustyard.store/apps/rustysweep/"><img src="https://rustyard.store/badge.svg" alt="Listed on Rustyard" height="28"></a>
 </p>
 
 <p align="center">
