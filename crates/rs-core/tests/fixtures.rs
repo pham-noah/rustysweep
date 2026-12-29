@@ -975,3 +975,46 @@ fn the_large_file_view_lists_only_big_files_largest_first_and_within_the_limit()
     let capped = large::large_files(&roots, 200, Duration::from_millis(0), 10);
     assert!(capped.files.is_empty() || capped.partial, "a spent budget either stops or says it stopped early");
 }
+
+#[test]
+fn the_clean_log_rolls_over_and_the_receipt_survives_the_roll() {
+    let f = Fixture::new("log-roll");
+    let path = f.path("logs/clean.log");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    // a log from before receipts existed, grown past the roll size, with one old clean in it
+    let mut old = b"2026-12-01T09:00:00Z\tnote\tBrave: freed 111 bytes in 1 files, removed 0 folders, skipped 0\n".to_vec();
+    old.resize(rs_core::log::MAX_LOG_BYTES as usize + 1, b'\n');
+    fs::write(&path, &old).unwrap();
+    assert_eq!(rs_core::log::load_receipt(&path).map(|r| r.freed), Some(111), "a pre-receipt log is added up first");
+
+    // opening past the size rolls the old log aside and starts a fresh one; the total moves into a receipt
+    let log = Log::open(&path).unwrap();
+    drop(log);
+    assert!(fs::metadata(&path).unwrap().len() < 1024, "the fresh log starts small");
+    let roll = rs_core::log::rolled(&path);
+    assert_eq!(roll, f.path("logs/clean.1.log"));
+    assert_eq!(fs::metadata(&roll).unwrap().len(), rs_core::log::MAX_LOG_BYTES + 1, "the old log is kept beside the new one");
+    let receipt_file = f.path("logs/clean.receipt");
+    assert!(receipt_file.is_file(), "the running receipt has its own small file");
+    assert!(fs::metadata(&receipt_file).unwrap().len() < 200);
+
+    // the next clean adds to it and the total is read back from the small file, not the log
+    let r = rs_core::log::add_receipt(&path, 89, "2026-12-29T12:00:00Z");
+    assert_eq!(r.freed, 200);
+    assert_eq!(r.last, "2026-12-29T12:00:00Z");
+    let again = rs_core::log::load_receipt(&path).unwrap();
+    assert_eq!(again, r);
+}
+
+#[test]
+fn a_clean_is_not_counted_twice_in_the_receipt() {
+    let f = Fixture::new("log-receipt-once");
+    let path = f.path("logs/clean.log");
+    let mut log = Log::open(&path).unwrap();
+    log.note("Brave: freed 1234 bytes in 2 files, removed 0 folders, skipped 0");
+    drop(log);
+    let r = rs_core::log::add_receipt(&path, 1234, "2026-12-29T12:00:00Z");
+    assert_eq!(r.freed, 1234, "the clean's own note in the log is not added a second time");
+    assert_eq!(rs_core::log::load_receipt(&path).map(|r| r.freed), Some(1234));
+}

@@ -158,8 +158,9 @@ choice is remembered in `%APPDATA%\rustysweep\settings.json` until **Clean it ag
   is never counted or cleaned.
 - Links (junctions, symlinks) are never followed, so a cache that points elsewhere cannot lead the
   cleaner out of its folder.
-- Every clean is written to `%LOCALAPPDATA%\rustysweep\clean.log`, and that log is the only thing the
-  running total under the number is read from.
+- Every clean is written to `%LOCALAPPDATA%\rustysweep\clean.log`; past 8 MB the next clean
+  rolls it to `clean.1.log` and starts a fresh one. The running total under the number lives in
+  `clean.receipt` beside it, so the total survives the roll.
 - A cache you marked **Never clean this** is never counted and never handed to the cleaner, whatever
   else is ticked.
 

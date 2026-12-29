@@ -5,16 +5,44 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
+/// Past this the next clean rolls `clean.log` to `clean.1.log` and starts a fresh one, so the
+/// log a scan reads for the running total stays small however many cleaners run.
+pub const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
+
 pub struct Log {
     file: File,
     path: PathBuf,
 }
 
+/// Where `path` is rolled to when it grows past `MAX_LOG_BYTES`.
+pub fn rolled(path: &Path) -> PathBuf {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "clean".into());
+    path.with_file_name(format!("{stem}.1.log"))
+}
+
+/// The file the running receipt lives in, beside the log: it outlives the log rolling over.
+fn receipt_path(log_path: &Path) -> PathBuf {
+    log_path.with_file_name("clean.receipt")
+}
+
 impl Log {
-    /// Opens (or makes) the log at `path`, appending to what is there.
+    /// Opens (or makes) the log at `path`, appending to what is there. A log past `MAX_LOG_BYTES`
+    /// is rolled to `clean.1.log` first (the older roll is replaced), so the file never grows
+    /// without bound.
     pub fn open(path: &Path) -> std::io::Result<Log> {
         if let Some(p) = path.parent() {
             fs::create_dir_all(p)?;
+        }
+        // a log written before the receipt existed is added up once, before this clean appends
+        // anything, so the new clean's own notes are not counted in the base
+        migrate_receipt(path);
+        if fs::metadata(path).map(|m| m.len() >= MAX_LOG_BYTES).unwrap_or(false) {
+            let roll = rolled(path);
+            let _ = fs::remove_file(&roll);
+            // a roll that cannot happen (a lock on the file) leaves the log whole, never blocks the clean
+            let _ = fs::rename(path, &roll);
         }
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Log { file, path: path.to_path_buf() })
@@ -38,11 +66,64 @@ impl Log {
 }
 
 /// What the clean log adds up to: every byte `clean()` has logged as freed, and when it last did.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
     pub freed: u64,
     /// The timestamp of the last clean, as the log wrote it (`2026-12-27T14:03:11Z`).
     pub last: String,
+}
+
+/// The receipt from its own file beside `log_path`, without falling back to the log.
+fn receipt_file(log_path: &Path) -> Option<Receipt> {
+    let text = fs::read_to_string(receipt_path(log_path)).ok()?;
+    serde_json::from_str::<Receipt>(&text).ok()
+}
+
+/// Writes `r` as the receipt beside `log_path`, through a temp file beside it, the way settings
+/// are written, so a crash cannot halve it.
+fn write_receipt(log_path: &Path, r: &Receipt) {
+    let path = receipt_path(log_path);
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(r) {
+        let tmp = path.with_extension("receipt.tmp");
+        if fs::write(&tmp, format!("{text}\n")).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+}
+
+/// Moves the totals a log written before receipts existed into a receipt file, once, before a
+/// new clean appends its own notes to that log.
+fn migrate_receipt(log_path: &Path) {
+    if receipt_path(log_path).exists() {
+        return;
+    }
+    if let Ok(text) = fs::read_to_string(log_path)
+        && let Some(r) = receipt(&text)
+    {
+        write_receipt(log_path, &r);
+    }
+}
+
+/// Reads the running receipt that sits beside `log_path`. With no receipt file yet, a log from
+/// before receipts were kept is added up from its notes so the window can still show a total.
+pub fn load_receipt(log_path: &Path) -> Option<Receipt> {
+    receipt_file(log_path).or_else(|| fs::read_to_string(log_path).ok().and_then(|t| receipt(&t)))
+}
+
+/// Adds one finished clean to the running receipt beside `log_path` and saves it. This reads the
+/// receipt file only: `Log::open` has already moved any older log's totals into it before the
+/// new clean's notes were written, so the clean being added is never already in the base.
+pub fn add_receipt(log_path: &Path, freed: u64, at: &str) -> Receipt {
+    let mut r = receipt_file(log_path).unwrap_or(Receipt { freed: 0, last: String::new() });
+    r.freed = r.freed.saturating_add(freed);
+    if !at.is_empty() {
+        r.last = at.to_string();
+    }
+    write_receipt(log_path, &r);
+    r
 }
 
 /// Reads the `freed N bytes` note lines `clean()` writes; deleted lines and other notes are
