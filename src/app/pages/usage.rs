@@ -1,0 +1,378 @@
+//! The Usage page: folder sizes on each fixed drive from one read-only walk, largest first. A
+//! folder opens on click because the whole tree is already in memory; nothing here deletes.
+
+use crate::app::*;
+
+/// How long one drive walk may run before it stops and says so.
+const USAGE_BUDGET: Duration = Duration::from_secs(600);
+/// Rows shown for one folder; anything smaller is folded into one line.
+const USAGE_ROWS: usize = 200;
+
+impl Sweep {
+    /// Starts a read-only walk of `drive`, replacing whatever the Usage page showed before. An
+    /// older walk that is still finishing can no longer write its result into the new view.
+    pub(in crate::app) fn scan_usage(&mut self, drive: usage::Drive, cx: &mut Context<Self>) {
+        self.usage_id += 1;
+        let id = self.usage_id;
+        let progress = Arc::new(usage::Progress::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.usage = Some(UsageView {
+            id,
+            drive: drive.clone(),
+            progress: progress.clone(),
+            cancel: cancel.clone(),
+            report: None,
+            scanning: true,
+            current: 0,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move { usage::usage(&drive.root, USAGE_BUDGET, &progress, &cancel) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(v) = this.usage.as_mut()
+                    && v.id == id
+                {
+                    v.report = Some(report);
+                    v.scanning = false;
+                    v.current = 0;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        // redraw while the walk runs so the folder and file counters move
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                let Ok(still) = this.update(cx, |this, cx| {
+                    let still = this.usage.as_ref().map(|v| v.id == id && v.scanning).unwrap_or(false);
+                    if still {
+                        cx.notify();
+                    }
+                    still
+                }) else {
+                    break;
+                };
+                if !still {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Stops the running walk; what was read so far stays as a tree marked stopped early.
+    pub(in crate::app) fn stop_usage(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.usage.as_ref() {
+            v.cancel.store(true, Ordering::Relaxed);
+        }
+        cx.notify();
+    }
+
+    /// The Usage page: pick a fixed drive, watch the counters while it is read, then open the
+    /// biggest folders by clicking into them.
+    pub(in crate::app) fn usage_page(&self, z: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.p;
+        let title = t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량");
+        let subtitle = t(
+            "The size of every folder on a drive, largest first. Nothing here is deleted.",
+            "Bir sürücüdeki her klasörün boyutu, en büyükten başlayarak. Burada hiçbir şey silinmez.",
+            "Die Größe jedes Ordners auf einem Laufwerk, größte zuerst. Hier wird nichts gelöscht.",
+            "El tamaño de cada carpeta de una unidad, las más grandes primero. Aquí no se borra nada.",
+            "드라이브에 있는 모든 폴더의 크기를 큰 순서로 보여줘요. 여기서는 아무것도 삭제하지 않아요.",
+        );
+        let mut top = v_flex()
+            .w_full()
+            .rounded(px(12.0))
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .px(px(18.0 * z))
+            .py(px(14.0 * z))
+            .gap(px(10.0 * z))
+            .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)));
+        let mut head = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(10.0 * z))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0 * z))
+                    .child(div().text_size(px(20.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
+                    .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(subtitle)),
+            );
+        if let Some(v) = &self.usage {
+            if v.scanning {
+                let on_stop = cx.listener(|this, _: &ClickEvent, _w, cx| this.stop_usage(cx));
+                head = head.child(button(
+                    "rs-usage-stop",
+                    t("Stop", "Durdur", "Stoppen", "Detener", "중지"),
+                    Btn::Quiet,
+                    None,
+                    true,
+                    z,
+                    p,
+                    on_stop,
+                ));
+            } else {
+                let drive = v.drive.clone();
+                let on_again = cx.listener(move |this, _: &ClickEvent, _w, cx| this.scan_usage(drive.clone(), cx));
+                head = head.child(button(
+                    "rs-usage-again",
+                    t("Scan again", "Yeniden tara", "Erneut scannen", "Analizar de nuevo", "다시 스캔"),
+                    Btn::Quiet,
+                    Some(ICON_REFRESH),
+                    true,
+                    z,
+                    p,
+                    on_again,
+                ));
+            }
+        }
+        top = top.child(head);
+        if self.drives.is_empty() {
+            top = top.child(
+                div()
+                    .text_size(px(12.5 * z))
+                    .text_color(p.text_secondary)
+                    .child(t("No fixed drives were found.", "Sabit sürücü bulunamadı.", "Keine festen Laufwerke gefunden.", "No se encontraron unidades fijas.", "고정 드라이브를 찾지 못했어요.")),
+            );
+        } else {
+            let mut chips = h_flex().w_full().gap(px(8.0 * z));
+            for d in &self.drives {
+                let selected = self.usage.as_ref().map(|v| v.drive.root == d.root).unwrap_or(false);
+                let drive = d.clone();
+                let on = cx.listener(move |this, _: &ClickEvent, _w, cx| this.scan_usage(drive.clone(), cx));
+                chips = chips.child(
+                    v_flex()
+                        .id(ElementId::Name(format!("rs-drive-{}", d.name).into()))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(2.0 * z))
+                        .px(px(12.0 * z))
+                        .py(px(8.0 * z))
+                        .rounded(px(8.0))
+                        .bg(if selected { Hsla { a: 0.14, ..p.accent } } else { p.tile_bg })
+                        .border_1()
+                        .border_color(if selected { p.accent } else { p.border })
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(p.text_secondary))
+                        .on_click(on)
+                        .child(div().text_size(px(14.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(d.name.clone()))
+                        .child(div().text_size(px(11.0 * z)).text_color(p.text_secondary).whitespace_nowrap().child(i18n::drive_space(&human(d.free), &human(d.total)))),
+                );
+            }
+            top = top.child(chips);
+        }
+        let card = |child: AnyElement| {
+            v_flex()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .rounded(px(12.0))
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(p.border)
+                .when(p.glass, |d| d.relative().shadow_lg().child(Self::glass_edge(p)))
+                .child(child)
+                .into_any_element()
+        };
+        let quiet = |msg: &str| {
+            card(
+                v_flex()
+                    .px(px(18.0 * z))
+                    .py(px(14.0 * z))
+                    .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg.to_string()))
+                    .into_any_element(),
+            )
+        };
+        let stopped_early = t(
+            "The scan stopped early, so some folders weren't checked.",
+            "Tarama erken durdu; bazı klasörlere bakılmadı.",
+            "Der Scan hat zu früh gestoppt, manche Ordner wurden nicht geprüft.",
+            "El análisis se detuvo antes de tiempo, así que no se revisaron algunas carpetas.",
+            "스캔이 일찍 멈춰서 일부 폴더는 확인하지 못했어요.",
+        );
+        let body: AnyElement = match &self.usage {
+            None => quiet(t(
+                "Pick a drive above to see where its space went.",
+                "Alanın nereye gittiğini görmek için yukarıdan bir sürücü seç.",
+                "Wähle oben ein Laufwerk, um zu sehen, wohin der Platz gegangen ist.",
+                "Elige una unidad arriba para ver adónde fue su espacio.",
+                "위에서 드라이브를 고르면 공간이 어디로 갔는지 볼 수 있어요.",
+            )),
+            Some(v) => match &v.report {
+                None => {
+                let (folders, files, _) = v.progress.snapshot();
+                card(
+                    v_flex()
+                        .px(px(18.0 * z))
+                        .py(px(14.0 * z))
+                        .child(
+                            div()
+                                .text_size(px(13.0 * z))
+                                .text_color(p.text_secondary)
+                                .child(i18n::usage_reading(folders, files)),
+                        )
+                        .into_any_element(),
+                )
+                }
+                Some(u) => {
+                let cur = v.current.min(u.nodes.len().saturating_sub(1));
+                let node = u.node(cur);
+                let parent_bytes = node.bytes.max(1) as f32;
+                // breadcrumb: the folder chain from the drive down, each one clickable
+                let chain = u.chain(cur);
+                let mut crumbs = h_flex().w_full().items_center().gap(px(6.0 * z));
+                for (i, &idx) in chain.iter().enumerate() {
+                    if i > 0 {
+                        crumbs = crumbs.child(div().text_size(px(12.5 * z)).text_color(p.text_tertiary).child("›"));
+                    }
+                    let label = if idx == 0 { v.drive.name.clone() } else { u.node(idx).name.clone() };
+                    if i + 1 == chain.len() {
+                        crumbs = crumbs.child(div().text_size(px(12.5 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).whitespace_nowrap().overflow_hidden().child(label));
+                    } else {
+                        let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            if let Some(v) = this.usage.as_mut() {
+                                v.current = idx;
+                            }
+                            cx.notify();
+                        });
+                        crumbs = crumbs.child(
+                            div()
+                                .id(ElementId::Name(format!("rs-crumb-{idx}").into()))
+                                .cursor_pointer()
+                                .px(px(4.0 * z))
+                                .py(px(2.0 * z))
+                                .rounded(px(4.0))
+                                .hover(|s| s.bg(p.tile_bg).text_color(p.text))
+                                .text_size(px(12.5 * z))
+                                .text_color(p.text_secondary)
+                                .whitespace_nowrap()
+                                .on_click(on)
+                                .child(label),
+                        );
+                    }
+                }
+                let mut header = v_flex()
+                    .w_full()
+                    .gap(px(4.0 * z))
+                    .child(crumbs)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_end()
+                            .gap(px(8.0 * z))
+                            .child(div().text_size(px(30.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(human(node.bytes)))
+                            .child(
+                                div()
+                                    .pb(px(4.0 * z))
+                                    .text_size(px(12.5 * z))
+                                    .text_color(p.text_secondary)
+                                    .child(t("in this folder", "bu klasörde", "in diesem Ordner", "en esta carpeta", "이 폴더에서")),
+                            ),
+                    )
+                    .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(i18n::usage_here(u.children(cur).len(), node.files)));
+                if !u.complete {
+                    header = header.child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(stopped_early));
+                }
+                let all = u.children(cur);
+                let shown = all.len().min(USAGE_ROWS);
+                let mut rows: Vec<AnyElement> = Vec::new();
+                for &c in &all[..shown] {
+                    let n = u.node(c);
+                    let share = (n.bytes as f32 / parent_bytes).clamp(0.0, 1.0);
+                    let pct = (share * 100.0).round() as u32;
+                    let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        if let Some(v) = this.usage.as_mut() {
+                            v.current = c;
+                        }
+                        cx.notify();
+                    });
+                    rows.push(
+                        h_flex()
+                            .id(ElementId::Name(format!("rs-usage-row-{c}").into()))
+                            .w_full()
+                            .items_center()
+                            .gap(px(10.0 * z))
+                            .px(px(10.0 * z))
+                            .py(px(6.0 * z))
+                            .min_h(px(42.0 * z))
+                            .rounded(px(8.0))
+                            .bg(p.tile_bg)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .on_click(on)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .gap(px(4.0 * z))
+                                    .child(div().text_size(px(13.0 * z)).text_color(p.text).whitespace_nowrap().overflow_hidden().child(n.name.clone()))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .h(px(4.0 * z))
+                                            .rounded(px(2.0))
+                                            .bg(Hsla { a: 0.08, ..p.text })
+                                            .overflow_hidden()
+                                            .child(div().h_full().w(relative(share)).bg(p.accent)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5 * z))
+                                    .text_color(p.text_secondary)
+                                    .whitespace_nowrap()
+                                    .child(format!("{}  {pct}%", human(n.bytes))),
+                            )
+                            .child(div().text_size(px(14.0 * z)).text_color(p.text_tertiary).child("›"))
+                            .into_any_element(),
+                    );
+                }
+                let mut col = v_flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .gap(px(8.0 * z))
+                    .px(px(14.0 * z))
+                    .pt(px(12.0 * z))
+                    .child(header);
+                if all.len() > shown {
+                    col = col.child(
+                        div()
+                            .text_size(px(11.5 * z))
+                            .text_color(p.text_tertiary)
+                            .child(i18n::usage_more(all.len() - shown)),
+                    );
+                }
+                if rows.is_empty() {
+                    col = col.child(
+                        div()
+                            .py(px(4.0 * z))
+                            .text_size(px(13.0 * z))
+                            .text_color(p.text_secondary)
+                            .child(t("This folder has no subfolders.", "Bu klasörde alt klasör yok.", "Dieser Ordner hat keine Unterordner.", "Esta carpeta no tiene subcarpetas.", "이 폴더에는 하위 폴더가 없어요.")),
+                    );
+                } else {
+                    col = col.child(
+                        div()
+                            .id("rs-usage")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .child(v_flex().w_full().gap(px(6.0)).pb(px(20.0 * z)).children(rows)),
+                    );
+                }
+                card(col.into_any_element())
+                }
+            },
+        };
+        v_flex().flex_1().min_h(px(0.0)).gap(px(10.0)).child(top).child(body).into_any_element()
+    }
+}
