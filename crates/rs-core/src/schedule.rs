@@ -63,6 +63,17 @@ pub fn disable() -> Result<(), String> {
     }
 }
 
+/// Points the weekly task at `exe` again when the program has moved: RustyFiles unpacks every
+/// add-on version in its own folder, so an update leaves the task naming the old copy. Does
+/// nothing when no task is registered. `true` when the task was rewritten.
+pub fn refresh(exe: &Path) -> Result<bool, String> {
+    if !installed() {
+        return Ok(false);
+    }
+    enable(exe)?;
+    Ok(true)
+}
+
 #[cfg(windows)]
 fn run(args: &[String]) -> Option<std::process::ExitStatus> {
     use std::os::windows::process::CommandExt as _;
@@ -93,5 +104,14 @@ mod tests {
         );
         assert_eq!(query_args(TASK), vec!["/Query", "/TN", "RustySweep"]);
         assert_eq!(delete_args(TASK), vec!["/Delete", "/TN", "RustySweep", "/F"]);
+    }
+
+    /// With no task registered there is nothing to re-point; this only queries Task Scheduler.
+    #[test]
+    fn refresh_without_a_task_changes_nothing() {
+        if installed() {
+            return;
+        }
+        assert_eq!(refresh(Path::new(r"C:\somewhere\rustysweep.exe")), Ok(false));
     }
 }
