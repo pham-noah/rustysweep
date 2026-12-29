@@ -809,6 +809,7 @@ impl Sweep {
         self.confirming = false;
         self.error = None;
         cx.notify();
+        let admin_disk = self.settings.disk_admin;
         let log = log_path();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -818,7 +819,16 @@ impl Sweep {
                     let started = Instant::now();
                     let roots = Roots::from_env();
                     let table = rules::embedded(&roots)?;
-                    let report = rs_core::sweep::sweep(&roots, &table, SCAN_BUDGET, Arc::new(RealProbe), &rs_core::cache::path_for(&roots));
+                    // the administrator fast scan: one read of the system drive's file table sizes
+                    // the caches on it instead of walking their files; caches with an age or keep
+                    // rule, and caches on other drives, still walk as usual
+                    let pre = if admin_disk {
+                        let sys = roots.system_drive.clone();
+                        pages::usage::elevated_usage(&sys, SCAN_BUDGET).map(|tree| rs_core::mft::folder_sizes(&tree, &sys))
+                    } else {
+                        None
+                    };
+                    let report = rs_core::sweep::sweep_with(&roots, &table, SCAN_BUDGET, Arc::new(RealProbe), &rs_core::cache::path_for(&roots), pre.as_ref());
                     let icons = crate::icons::for_found(&report.found);
                     let receipt = rs_core::log::load_receipt(&log);
                     Ok::<(scan::Report, f32, Option<Receipt>, HashMap<String, Arc<RenderImage>>), String>((report, started.elapsed().as_secs_f32(), receipt, icons))

@@ -37,6 +37,40 @@ pub fn usage_from_mft(_root: &Path, _budget: Duration, _progress: &Progress, _ca
     None
 }
 
+/// Every folder of a file-table tree with its whole-folder totals, keyed as
+/// [`crate::scan::presize_key`] spells a path: bytes under it and files under it. The tree's
+/// `files` counts only the files sitting directly in a folder, so those are summed up the
+/// parent chain here.
+pub fn folder_sizes(tree: &Usage, root: &Path) -> std::collections::HashMap<String, (u64, u64)> {
+    let n = tree.nodes.len();
+    let mut files: Vec<u64> = tree.nodes.iter().map(|node| node.files).collect();
+    for i in (1..n).rev() {
+        let p = tree.nodes[i].parent;
+        if p < n {
+            files[p] = files[p].saturating_add(files[i]);
+        }
+    }
+    let base = root.to_string_lossy().replace('/', "\\");
+    let base = base.trim_end_matches('\\').to_string();
+    let mut out = std::collections::HashMap::with_capacity(n);
+    let mut paths: Vec<String> = Vec::with_capacity(n);
+    for (i, node) in tree.nodes.iter().enumerate() {
+        let path = if i == 0 {
+            base.clone()
+        } else {
+            let mut s = if node.parent < paths.len() { paths[node.parent].clone() } else { base.clone() };
+            if !s.ends_with('\\') {
+                s.push('\\');
+            }
+            s.push_str(&node.name);
+            s
+        };
+        out.insert(crate::scan::presize_key(Path::new(&path)), (node.bytes, files[i]));
+        paths.push(path);
+    }
+    out
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -511,5 +545,37 @@ mod tests {
         // second run is relative: -0x20 from 0x1000, length 0x105
         let r = decode_runs(&[0x21, 0x04, 0x00, 0x10, 0x22, 0x05, 0x01, 0xE0, 0xFF, 0x00]);
         assert_eq!(r, vec![(0x1000, 4), (0x0FE0, 0x105)]);
+    }
+
+    #[test]
+    fn folder_sizes_carry_a_folders_whole_branch_and_keys_ignore_case_and_slashes() {
+        use crate::usage::{Usage, UsageNode};
+        use std::path::Path;
+        let node = |parent: usize, name: &str, bytes: u64, files: u64| UsageNode {
+            parent,
+            frn: 0,
+            name: name.to_string(),
+            bytes,
+            own: 0,
+            files,
+            own_types: Vec::new(),
+        };
+        let mut tree = Usage::default();
+        tree.nodes = vec![
+            node(usize::MAX, "C:", 1000, 1),
+            node(0, "Users", 900, 2),
+            node(1, "Noah", 800, 3),
+            node(1, "Public", 50, 1),
+            node(0, "Windows", 100, 4),
+        ];
+        let sizes = crate::mft::folder_sizes(&tree, Path::new("C:"));
+        let key = |p: &str| crate::scan::presize_key(Path::new(p));
+        // bytes are the folder's whole branch already; files are summed up from each folder's own
+        assert_eq!(sizes[&key("C:")], (1000, 1 + 2 + 3 + 1 + 4));
+        assert_eq!(sizes[&key(r"C:\Users")], (900, 2 + 3 + 1));
+        assert_eq!(sizes[&key(r"c:/users/NOAH")], (800, 3));
+        assert_eq!(sizes[&key(r"C:\Users\Public\")], (50, 1));
+        assert_eq!(sizes[&key("c:/WINDOWS")], (100, 4));
+        assert_eq!(crate::scan::presize_key(Path::new(r"C:\Users\")), crate::scan::presize_key(Path::new("c:/users")));
     }
 }

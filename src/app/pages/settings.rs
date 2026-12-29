@@ -345,6 +345,96 @@ impl Sweep {
                 ))),
         );
 
+        // administrator fast scan for the Disk page's caches too
+        let disk_admin = self.settings.disk_admin;
+        let on_toggle = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            this.settings.disk_admin = !this.settings.disk_admin;
+            this.settings_changed(cx);
+        });
+        let switch_track = h_flex()
+            .id(ElementId::Name("rs-admin-disk".into()))
+            .relative()
+            .cursor_pointer()
+            .w(px(44.0 * z))
+            .h(px(24.0 * z))
+            .rounded_full()
+            .bg(if disk_admin {
+                linear_gradient(
+                    180.,
+                    linear_color_stop(Hsla { l: (p.accent.l + 0.08).min(1.0), ..p.accent }, 0.0),
+                    linear_color_stop(p.accent, 1.0),
+                )
+            } else {
+                linear_gradient(180., linear_color_stop(p.tile_bg, 0.), linear_color_stop(p.tile_bg, 1.))
+            })
+            .border_1()
+            .border_color(if disk_admin { Hsla { a: 0.55, ..p.accent } } else { p.border })
+            .when(disk_admin && p.glow, |d| {
+                d.shadow(vec![BoxShadow::new(px(0.), px(1.0 * z), Hsla { a: 0.40, ..p.accent }).blur_radius(px(8.0 * z))])
+            })
+            .on_click(on_toggle);
+        let disk_knob = div()
+            .absolute()
+            .top(px(3.0 * z))
+            .size(px(16.0 * z))
+            .rounded_full()
+            .bg(if disk_admin { p.accent_text } else { p.text_secondary });
+        let disk_knob: AnyElement = if p.fx {
+            disk_knob.with_animation(ElementId::Name(format!("rs-sw-disk-{disk_admin}").into()), Animation::new(Duration::from_millis(170)), move |el, d| {
+                let x = if disk_admin { 4.0 + d * 20.0 } else { 24.0 - d * 20.0 };
+                el.left(px(x * z))
+            })
+            .into_any_element()
+        } else {
+            disk_knob.left(px((if disk_admin { 24.0 } else { 4.0 }) * z)).into_any_element()
+        };
+        let switch = switch_track.child(disk_knob);
+        let state = if disk_admin {
+            t("On", "Açık", "Ein", "Activado", "켜짐")
+        } else {
+            t("Off", "Kapalı", "Aus", "Desactivado", "꺼짐")
+        };
+        card = card.child(
+            v_flex()
+                .gap(px(6.0 * z))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(10.0 * z))
+                        .child(div().flex_1().text_size(px(14.0 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t(
+                            "Faster Disk scans (administrator)",
+                            "Daha hızlı Disk taraması (yönetici)",
+                            "Schnellere Disk-Scans (Administrator)",
+                            "Análisis de Disco más rápidos (administrador)",
+                            "더 빠른 디스크 스캔(관리자)",
+                        )))
+                        .child(div().text_size(px(12.0 * z)).text_color(p.text_secondary).child(state))
+                        .child(switch),
+                )
+                .child(para(t(
+                    "Sizes the caches on the system drive from its file table in one read instead of walking every folder. Caches with an age rule and caches on other drives are still walked.",
+                    "Sistem sürücüsündeki önbellekleri her klasörü gezmek yerine dosya tablosundan tek okumada ölçer. Yaş kuralı olan önbellekler ve diğer sürücüler yine gezilir.",
+                    "Bemisst die Caches auf dem Systemlaufwerk in einem Lesezugriff aus seiner Dateitabelle, statt jeden Ordner zu durchlaufen. Caches mit Altersregel und auf anderen Laufwerken werden weiter durchlaufen.",
+                    "Mide las cachés del disco del sistema desde su tabla de archivos en una sola lectura en vez de recorrer cada carpeta. Las cachés con regla de antigüedad y las de otros discos se siguen recorriendo.",
+                    "시스템 드라이브의 캐시를 모든 폴더를 도는 대신 파일 테이블에서 한 번에 읽어 크기를 잽니다. 기간 규칙이 있는 캐시와 다른 드라이브의 캐시는 계속 도는 방식이에요.",
+                )))
+                .child(para(t(
+                    "Reads file names and sizes only. Changes nothing and deletes nothing.",
+                    "Yalnızca dosya adlarını ve boyutlarını okur. Hiçbir şeyi değiştirmez, silmez.",
+                    "Liest nur Datei- und Ordnernamen sowie Größen. Ändert nichts und löscht nichts.",
+                    "Solo lee nombres y tamaños. No cambia nada ni borra nada.",
+                    "파일 이름과 크기만 읽어요. 아무것도 바꾸거나 삭제하지 않아요.",
+                )))
+                .child(para(t(
+                    "Windows asks for permission on each scan. Off by default.",
+                    "Her taramada Windows izin ister. Varsayılan olarak kapalı.",
+                    "Windows fragt bei jedem Scan nach der Berechtigung. Standardmäßig aus.",
+                    "Windows pide permiso en cada análisis. Desactivado por defecto.",
+                    "스캔할 때마다 Windows가 권한을 물어봐요. 기본값은 꺼짐.",
+                ))),
+        );
+
         // language override
         card = card.child(div().w_full().h(px(1.0)).bg(p.border));
         {

@@ -20,6 +20,9 @@ pub struct Settings {
     pub accent: Option<String>,
     /// Use the administrator fast scan for Usage when Windows grants it. Off unless picked.
     pub admin_scan: bool,
+    /// Use the administrator fast scan for the Disk caches too: their sizes come from the file
+    /// table instead of a walk when Windows grants it. Off unless picked.
+    pub disk_admin: bool,
     /// Plain look: no glows, shadows or motion, for machines short on memory. Off unless picked.
     pub reduced: bool,
     /// Window look picked here: None follows rustyfiles' look file; else dark, light or hyperglass.

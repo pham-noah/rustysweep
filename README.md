@@ -134,8 +134,11 @@ time, then the setting owns it), a **Visual effects** switch (glows, shadows and
 on or off, for machines short on memory), and an administrator fast scan for Usage. With the fast scan on, Usage asks Windows for administrator
 permission and reads the drive's file table directly, listing a whole drive in seconds instead
 of minutes; the fast scan only reads names and sizes, changes nothing and deletes nothing, and
-if the permission prompt is declined the normal scan runs. It is off by default, and the normal
-scan never asks for administrator rights. Choices live in `%APPDATA%\rustysweep\settings.json`.
+if the permission prompt is declined the normal scan runs. A second switch, **Faster Disk scans
+(administrator)**, does the same for the Disk page: the caches on the system drive are sized
+from its file table in one read instead of walking every folder, while caches with an age rule
+and caches on other drives are still walked. Both are off by default, and the normal scan never
+asks for administrator rights. Choices live in `%APPDATA%\rustysweep\settings.json`.
 
 ## Large files and the weekly clean
 

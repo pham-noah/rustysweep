@@ -24,6 +24,19 @@ use crate::Roots;
 /// Finds the caches and sizes them, reusing what the last sweep found and counted while the
 /// change journals say nothing changed.
 pub fn sweep(roots: &Roots, table: &[Rule], budget: Duration, probe: Arc<dyn OpenProbe>, cache_path: &Path) -> Report {
+    sweep_with(roots, table, budget, probe, cache_path, None)
+}
+
+/// The same sweep, with folder totals the volume's file table already gave (the administrator
+/// fast scan) handed to the sizing half; items they do not cover are walked as in [`sweep`].
+pub fn sweep_with(
+    roots: &Roots,
+    table: &[Rule],
+    budget: Duration,
+    probe: Arc<dyn OpenProbe>,
+    cache_path: &Path,
+    presized: Option<&scan::Presized>,
+) -> Report {
     let timing = std::env::var_os("RUSTYSWEEP_TIMING").is_some();
     if !cache::enabled() {
         let t0 = Instant::now();
@@ -31,7 +44,7 @@ pub fn sweep(roots: &Roots, table: &[Rule], budget: Duration, probe: Arc<dyn Ope
         if timing {
             eprintln!("discover: {} ms, {} items", t0.elapsed().as_millis(), items.len());
         }
-        return scan::scan(items, budget, probe);
+        return scan::scan_gated_pre(items, budget, probe, None, None, presized);
     }
     let mut cache = SizeCache::load(cache_path);
     // every volume the roots name: whatever discovery or a rule may find lives on one of them
@@ -46,15 +59,16 @@ pub fn sweep(roots: &Roots, table: &[Rule], budget: Duration, probe: Arc<dyn Ope
     let gate = Gate::capture(Some(&cache), &volumes);
     let found = discover::discover_cached(roots, table, &gate, &mut cache);
     let t1 = Instant::now();
-    let mut report = scan::scan_gated(found.items, budget, probe, Some(&mut cache), Some(&gate));
+    let mut report = scan::scan_gated_pre(found.items, budget, probe, Some(&mut cache), Some(&gate), presized);
     if timing {
         eprintln!(
-            "scan: {} ms, {} items, partial={}, items from cache={}, walked={}",
+            "scan: {} ms, {} items, partial={}, items from cache={}, walked={}, from file table={}",
             t1.elapsed().as_millis(),
             report.found.len(),
             report.partial,
             report.cached_items,
-            report.walked_items
+            report.walked_items,
+            report.mft_items
         );
     }
     report.discovery_cached = found.from_cache;

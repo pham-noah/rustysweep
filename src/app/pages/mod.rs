@@ -5,4 +5,4 @@ mod large;
 mod memory;
 mod settings;
 mod startup;
-mod usage;
+pub(super) mod usage;

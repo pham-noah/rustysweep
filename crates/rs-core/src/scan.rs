@@ -84,6 +84,22 @@ pub struct Report {
     pub walked_items: usize,
     /// Set by `sweep::sweep` when the item list came from the cache without a discovery walk.
     pub discovery_cached: bool,
+    /// Items sized from the volume's file table (the administrator fast scan) without walking.
+    pub mft_items: usize,
+}
+
+/// Folder totals already known from the volume's file table (the administrator fast scan):
+/// `presize_key(folder)` -> (bytes under it, files under it).
+pub type Presized = HashMap<String, (u64, u64)>;
+
+/// The key a folder gets in [`Presized`]: the same path however it was spelled, lower case with
+/// backslashes, as NTFS compares names.
+pub fn presize_key(dir: &Path) -> String {
+    let mut s = dir.to_string_lossy().replace('/', "\\");
+    while s.ends_with('\\') && s.len() > 3 {
+        s.pop();
+    }
+    s.to_ascii_lowercase()
 }
 
 /// How many files of a cache folder are tried for an open handle before calling the program idle.
@@ -233,12 +249,26 @@ pub fn scan_cached(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>
 /// before discovery, so both halves of a sweep trust the same answer and the checkpoints saved
 /// are the earliest of the sweep, taken before anything was walked.
 pub fn scan_gated(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>, cache: Option<&mut SizeCache>, gate: Option<&Gate>) -> Report {
+    scan_gated_pre(items, budget, probe, cache, gate, None)
+}
+
+/// Like [`scan_gated`], with folder totals the volume's file table already gave (the
+/// administrator fast scan): an item whose rule keeps no files behind and whose every folder
+/// has a total there is counted from them instead of being walked.
+pub fn scan_gated_pre(
+    items: Vec<Item>,
+    budget: Duration,
+    probe: Arc<dyn OpenProbe>,
+    cache: Option<&mut SizeCache>,
+    gate: Option<&Gate>,
+    presized: Option<&Presized>,
+) -> Report {
     let deadline = Instant::now() + budget;
     if items.is_empty() {
-        return Report { found: Vec::new(), partial: false, cached_items: 0, walked_items: 0, discovery_cached: false };
+        return Report { found: Vec::new(), partial: false, cached_items: 0, walked_items: 0, discovery_cached: false, mft_items: 0 };
     }
     if Instant::now() >= deadline {
-        return Report { found: Vec::new(), partial: true, cached_items: 0, walked_items: 0, discovery_cached: false };
+        return Report { found: Vec::new(), partial: true, cached_items: 0, walked_items: 0, discovery_cached: false, mft_items: 0 };
     }
 
     // A running program is known from its lock files, before any sizes are read.
@@ -338,6 +368,25 @@ pub fn scan_gated(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>,
             }
         }
     }
+    // folder totals read from the file table count an item whole when every folder it counts is
+    // there; items with an age or keep rule still have to see each file, so those are walked
+    let mut from_mft = vec![false; items.len()];
+    if let Some(pre) = presized {
+        for (i, it) in items.iter().enumerate() {
+            if from_cache[i].is_some() || !cacheable[i] {
+                continue;
+            }
+            let numbers: Option<Vec<DirNumbers>> = it
+                .dirs
+                .iter()
+                .map(|d| pre.get(&presize_key(d)).map(|&(bytes, files)| DirNumbers { bytes, files }))
+                .collect();
+            if let Some(numbers) = numbers {
+                from_cache[i] = Some(numbers);
+                from_mft[i] = true;
+            }
+        }
+    }
     let tops: Vec<Vec<Top>> = items
         .iter()
         .map(|it| {
@@ -377,6 +426,7 @@ pub fn scan_gated(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>,
     let mut any_unfinished = false;
     let mut cached_items = 0usize;
     let mut walked_items = 0usize;
+    let mut mft_items = 0usize;
     let mut records: HashMap<String, ItemRecord> = HashMap::with_capacity(items.len());
     let old = cache.as_deref();
     for (i, item) in items.into_iter().enumerate() {
@@ -385,9 +435,15 @@ pub fn scan_gated(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>,
                 item.dirs.iter().zip(numbers).map(|(d, n)| DirStat { dir: d.clone(), bytes: n.bytes, files: n.files }).collect();
             let bytes = numbers.iter().map(|n| n.bytes).sum();
             let files = numbers.iter().map(|n| n.files).sum();
-            cached_items += 1;
-            if let Some(rec) = old.and_then(|c| c.items.get(&item.id)) {
-                records.insert(item.id.clone(), rec.clone());
+            if from_mft[i] {
+                // sized from the file table this time: no cache record is carried over for it,
+                // so the next scan does not trust an older record for numbers that just changed
+                mft_items += 1;
+            } else {
+                cached_items += 1;
+                if let Some(rec) = old.and_then(|c| c.items.get(&item.id)) {
+                    records.insert(item.id.clone(), rec.clone());
+                }
             }
             found.push(Found { item, dirs, bytes, files, running: running[i] });
             continue;
@@ -441,9 +497,9 @@ pub fn scan_gated(items: Vec<Item>, budget: Duration, probe: Arc<dyn OpenProbe>,
         }
     }
     if had_cache && std::env::var_os("RUSTYSWEEP_TIMING").is_some() {
-        eprintln!("cache: items from cache={} walked={}", cached_items, walked_items);
+        eprintln!("cache: items from cache={} walked={} from file table={}", cached_items, walked_items, mft_items);
     }
-    Report { found, partial, cached_items, walked_items, discovery_cached: false }
+    Report { found, partial, cached_items, walked_items, discovery_cached: false, mft_items }
 }
 
 /// Sizes every item, keeping the folder numbers in the cache file at `cache_path` for the next

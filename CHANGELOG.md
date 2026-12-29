@@ -13,6 +13,7 @@
 - Usage: one ring instrument per drive with letter, percent and `used / total`; sweep animates when Visual effects is on.
 - Startup: each program shows its own icon; switches slide.
 - Memory: each program shows its own icon, the same tiles the Startup list uses, read off the UI thread.
+- Settings: Faster Disk scans (administrator): the Disk page sizes the system drive's caches from its file table in one read when Windows grants it; caches with an age rule and caches on other drives still walk; off by default.
 - Settings: Look is Dark, Light or HyperGlass only (the look file picks the starting one on first run, the setting owns it after that). Language override (Automatic, English, Türkçe, Deutsch, Español, 한국어). Animations and effects cycle Full → Balanced → Off. Visual-effects legacy `reduced` still turns everything off.
 
 ### Usage analysis
@@ -32,6 +33,10 @@
 - Large files page, weekly schedule, `--clean` and `--json`, clean log rotation and separate receipt, buffered log writes.
 - Settings: Start with Windows (HKCU Run), Weekly clean day and hour picker, weekly clean summary message box (`notify`), Clear never-clean list, Clear history (logs, receipt, saved Usage trees), Reset to defaults, Update check switch (off by default; asks GitHub for the latest tag off-thread when on).
 - Standalone wording: help, README and Settings no longer call RustySweep a rustyfiles add-on; it is listed in the rustyfiles add-on store.
+
+### Disk fast scan
+- `scan_gated_pre` (via `sweep_with`) takes folder totals from the file table (`scan::Presized`, `presize_key`) and counts any filter-free item whose folders are all there without walking; `mft::folder_sizes` builds those totals from an MFT tree, summing files up the branch; items with an age or keep rule and items on other drives walk as before.
+- `settings.disk_admin` + the **Faster Disk scans (administrator)** switch in Settings; the window asks Windows (UAC) through the same `--usage-mft` helper, reads the system drive's tree and falls back to the walk when declined.
 
 ## 0.1.4
 

@@ -1338,7 +1338,7 @@ fn plausible(drive: &usage::Drive, tree: &usage::Usage) -> bool {
 /// back. `None` when the person says no, the helper fails, or it is not Windows; the caller
 /// then walks normally. Nothing but reading happens to the drive; the one file written is ours.
 #[cfg(windows)]
-fn elevated_usage(root: &std::path::Path, budget: std::time::Duration) -> Option<usage::Usage> {
+pub(in crate::app) fn elevated_usage(root: &std::path::Path, budget: std::time::Duration) -> Option<usage::Usage> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
@@ -1383,7 +1383,7 @@ fn elevated_usage(root: &std::path::Path, budget: std::time::Duration) -> Option
 }
 
 #[cfg(not(windows))]
-fn elevated_usage(_root: &std::path::Path, _budget: std::time::Duration) -> Option<usage::Usage> {
+pub(in crate::app) fn elevated_usage(_root: &std::path::Path, _budget: std::time::Duration) -> Option<usage::Usage> {
     None
 }
 

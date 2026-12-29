@@ -1151,3 +1151,54 @@ fn usage_keeps_the_biggest_files_types_and_what_changed_since_last_scan() {
     assert_eq!(third.types.iter().find(|(e, _)| e == "bin").map(|(_, b)| *b), Some(4000));
     assert_eq!(third.types.iter().map(|(_, b)| *b).sum::<u64>(), third.root().bytes);
 }
+
+#[test]
+fn folder_totals_from_the_file_table_size_a_cache_without_walking_it() {
+    let f = Fixture::new("presized");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let brave = find(&items, "chromium:").clone();
+    // the numbers the file table would have given for the browser's folders: made up here, and
+    // clearly not what is on disk, so the test tells the two apart
+    let mut pre = scan::Presized::new();
+    for (i, d) in brave.dirs.iter().enumerate() {
+        pre.insert(scan::presize_key(d), (1000 + i as u64, 3));
+    }
+    let report = scan::scan_gated_pre(items, BUDGET, Arc::new(NeverOpen), None, None, Some(&pre));
+    assert_eq!(report.mft_items, 1, "only the browser's folders were in the file table");
+    let from_table = report.found.iter().find(|x| x.item.id == brave.id).unwrap();
+    assert_eq!(from_table.bytes, (0..brave.dirs.len() as u64).map(|i| 1000 + i).sum::<u64>());
+    assert_eq!(from_table.files, 3 * brave.dirs.len() as u64);
+    // an item the file table said nothing about is walked and has its real numbers
+    let walked = report.found.iter().find(|x| x.item.id != brave.id && x.bytes > 0);
+    if let Some(w) = walked {
+        assert!(w.bytes < 1000, "walked bytes, not table bytes: {}", w.bytes);
+    }
+}
+
+#[test]
+fn a_cache_with_an_age_rule_is_walked_even_when_the_file_table_covers_it() {
+    let f = Fixture::new("presized-filter");
+    let old = f.put("LocalAppData/Example/Cache/old.tmp", &[5u8; 60]);
+    let _ = old;
+    f.put("LocalAppData/Example/Cache/new.tmp", &[6u8; 40]);
+    let roots = f.roots();
+    let table = rules::parse(
+        "[[rule]]\nid = \"example\"\ngroup = \"windows\"\ntitle = \"Example temp\"\npath = '%LOCALAPPDATA%\\Example\\Cache'\nchecked = true\nmin_age_days = 7\n",
+        &roots,
+    )
+    .unwrap();
+    let items = discover::discover(&roots, &table);
+    let mut pre = scan::Presized::new();
+    for it in &items {
+        for d in &it.dirs {
+            pre.insert(scan::presize_key(d), (999_999, 99));
+        }
+    }
+    let report = scan::scan_gated_pre(items.clone(), BUDGET, Arc::new(NeverOpen), None, None, Some(&pre));
+    assert_eq!(report.mft_items, 0, "the age rule needs each file, so the item must be walked");
+    let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
+    assert!(found.bytes <= 100 && found.files <= 2, "walked numbers: {} bytes, {} files", found.bytes, found.files);
+    assert!(!items.is_empty());
+}
