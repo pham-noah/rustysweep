@@ -335,17 +335,6 @@ pub fn usage_reading(folders: u64, files: u64) -> String {
     }
 }
 
-/// `214 GB free of 476 GB` under a drive name.
-pub fn drive_space(free: &str, total: &str) -> String {
-    match lang() {
-        Lang::En => format!("{free} free of {total}"),
-        Lang::Tr => format!("{total} alanın {free} kadarı boş"),
-        Lang::De => format!("{free} frei von {total}"),
-        Lang::Es => format!("{free} libres de {total}"),
-        Lang::Ko => format!("전체 {total} 중 {free} 여유"),
-    }
-}
-
 /// `5 folders, 2 files directly here` under a folder's total on the Usage page.
 pub fn usage_here(folders: usize, files: u64) -> String {
     let f = commas(folders as u64);
@@ -488,18 +477,16 @@ mod tests {
         let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         set_language(Some("en"));
         assert_eq!(usage_reading(12345, 67890), "Reading the drive… 12,345 folders, 67,890 files so far.");
-        assert_eq!(drive_space("214 GB", "476 GB"), "214 GB free of 476 GB");
         assert_eq!(usage_here(1, 1), "1 folder, 1 file directly here");
         assert_eq!(usage_here(5, 2), "5 folders, 2 files directly here");
         assert_eq!(usage_more(1204), "and 1,204 more smaller folders");
         for tag in ["tr", "de", "es", "ko"] {
             set_language(Some(tag));
-            for got in [usage_reading(12345, 67890), drive_space("214 GB", "476 GB"), usage_here(5, 2), usage_more(1204)] {
+            for got in [usage_reading(12345, 67890), usage_here(5, 2), usage_more(1204)] {
                 assert!(!got.is_empty());
                 assert!(!got.starts_with("Reading") && !got.starts_with("214 GB free") && !got.starts_with("5 folders") && !got.starts_with("and "), "{tag}: {got} is still English");
             }
             assert!(usage_reading(12345, 67890).contains("12") && usage_reading(12345, 67890).contains("67"), "{tag}: counts kept");
-            assert!(drive_space("214 GB", "476 GB").contains("214 GB") && drive_space("214 GB", "476 GB").contains("476 GB"), "{tag}: sizes kept");
             assert!(usage_here(5, 2).contains('5') && usage_here(5, 2).contains('2'), "{tag}: counts kept in usage_here");
         }
         set_language(None);

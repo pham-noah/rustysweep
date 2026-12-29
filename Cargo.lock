@@ -5693,6 +5693,7 @@ version = "0.1.4"
 dependencies = [
  "embed-resource",
  "gpui-kit",
+ "image",
  "log",
  "raw-window-handle",
  "rf-glass",

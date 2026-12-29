@@ -1,6 +1,8 @@
 //! The Usage page: folder sizes on each fixed drive from one read-only walk, largest first. A
 //! folder opens on click because the whole tree is already in memory; nothing here deletes.
 
+use std::f32::consts::{PI, TAU};
+
 use crate::app::*;
 
 /// How long one drive walk may run before it stops and says so.
@@ -164,44 +166,17 @@ impl Sweep {
                     .child(t("No fixed drives were found.", "Sabit sürücü bulunamadı.", "Keine festen Laufwerke gefunden.", "No se encontraron unidades fijas.", "고정 드라이브를 찾지 못했어요.")),
             );
         } else {
-            let mut chips = h_flex().w_full().gap(px(8.0 * z)).px(px(16.0 * z)).pb(px(10.0 * z));
+            // one ring instrument per drive: the letter in the middle of a ring filled to the
+            // share of the drive in use, and used / total under it
+            let mut row = h_flex().w_full().items_stretch().gap(px(10.0 * z)).px(px(16.0 * z)).pb(px(12.0 * z));
             for d in &self.drives {
                 let selected = self.usage.as_ref().map(|v| v.drive.root == d.root).unwrap_or(false);
+                let scanning = selected && self.usage.as_ref().is_some_and(|v| v.scanning);
                 let drive = d.clone();
                 let on = cx.listener(move |this, _: &ClickEvent, _w, cx| this.scan_usage(drive.clone(), cx));
-                chips = chips.child(
-                    v_flex()
-                        .id(ElementId::Name(format!("rs-drive-{}", d.name).into()))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap(px(1.0 * z))
-                        .px(px(10.0 * z))
-                        .py(px(6.0 * z))
-                        .rounded(px(8.0))
-                        .bg(if selected { Hsla { a: 0.14, ..p.accent } } else { p.tile_bg })
-                        .border_1()
-                        .border_color(if selected { Hsla { a: 0.65, ..p.accent } } else { p.border })
-                        .when(selected && p.fx, |d| {
-                            d.shadow(vec![
-                                BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., 0.25)),
-                                BoxShadow::new(px(0.), px(2.0 * z), Hsla { a: 0.30, ..p.accent }).blur_radius(px(10.0 * z)),
-                            ])
-                        })
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(Hsla { a: 0.5, ..p.accent }).shadow_xs())
-                        .on_click(on)
-                        .child(div().text_size(px(13.5 * z)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(d.name.clone()))
-                        .child(
-                            div()
-                                .text_size(px(10.5 * z))
-                                .font_features(tnum())
-                                .text_color(p.text_secondary)
-                                .whitespace_nowrap()
-                                .child(i18n::drive_space(&human(d.free), &human(d.total))),
-                        ),
-                );
+                row = row.child(drive_tile(d, selected, scanning, z, p, on));
             }
-            top = top.child(chips);
+            top = top.child(row);
         }
         top = top.child(div().w_full().h(px(1.0)).bg(p.border));
         let quiet = |msg: String| {
@@ -491,6 +466,181 @@ impl Sweep {
         };
         top.child(body).into_any_element()
     }
+}
+
+// ------------------------------------------------------------------ the drive ring ----
+
+/// The ring's diameter and band width at 100% text, and how long it takes to fill when the page
+/// opens.
+const RING_PX: f32 = 88.0;
+const RING_STROKE: f32 = 9.0;
+const RING_MS: u64 = 700;
+
+/// A drive as a ring instrument: its letter in the middle of the ring, the ring filled to the
+/// share of the drive in use, and `used / total` under it. Clicking it reads the drive.
+fn drive_tile(
+    drive: &usage::Drive,
+    selected: bool,
+    scanning: bool,
+    z: f32,
+    p: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let used = drive.total.saturating_sub(drive.free);
+    let share = if drive.total > 0 { (used as f32 / drive.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+    let pct = (share * 100.0).round() as u32;
+    let size = RING_PX * z;
+    let accent = p.accent;
+    let track = Hsla { a: if p.dark { 0.12 } else { 0.10 }, ..p.text };
+    let halo = Hsla { a: if selected { 0.22 } else { 0.11 }, ..p.accent };
+    // the ring sweeps up to where the drive stands when the page opens; with effects off it is
+    // simply there
+    let disc: AnyElement = if p.fx {
+        div()
+            .absolute()
+            .inset_0()
+            .with_animation(
+                ElementId::Name(format!("rs-ring-{}", drive.name).into()),
+                Animation::new(Duration::from_millis(RING_MS)).with_easing(ease_out_quint()),
+                move |el, d| {
+                    let done = d.clamp(0.0, 1.0);
+                    el.child(
+                        canvas(|_, _, _| {}, move |bounds, _, window, _| paint_ring(bounds, window, share * done, z, accent, track, halo))
+                            .size_full(),
+                    )
+                },
+            )
+            .into_any_element()
+    } else {
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                canvas(|_, _, _| {}, move |bounds, _, window, _| paint_ring(bounds, window, share, z, accent, track, halo))
+                    .size_full(),
+            )
+            .into_any_element()
+    };
+    let ring = div()
+        .relative()
+        .w(px(size))
+        .h(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(disc)
+        .child(
+            v_flex()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(20.0 * z))
+                        .font_weight(FontWeight::BOLD)
+                        .font_features(tnum())
+                        .text_color(p.text)
+                        .child(drive.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5 * z))
+                        .font_features(tnum())
+                        .text_color(if scanning { p.accent } else { p.text_secondary })
+                        .child(format!("{pct}%")),
+                ),
+        );
+    v_flex()
+        .id(ElementId::Name(format!("rs-drive-{}", drive.name).into()))
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap(px(5.0 * z))
+        .px(px(8.0 * z))
+        .py(px(10.0 * z))
+        .rounded(px(11.0))
+        .bg(if selected { Hsla { a: 0.13, ..p.accent } } else { p.tile_bg })
+        .border_1()
+        .border_color(if selected { Hsla { a: 0.62, ..p.accent } } else { p.border })
+        .when(selected && p.fx, |d| {
+            d.shadow(vec![
+                BoxShadow::new(px(0.), px(1.0), hsla(0., 0., 0., 0.25)),
+                BoxShadow::new(px(0.), px(3.0 * z), Hsla { a: 0.32, ..p.accent }).blur_radius(px(14.0 * z)),
+            ])
+        })
+        .cursor_pointer()
+        .hover(|s| s.border_color(Hsla { a: 0.55, ..p.accent }).shadow_xs())
+        .active(|s| s.opacity(0.9))
+        .on_click(on_click)
+        .child(ring)
+        .child(
+            h_flex()
+                .items_baseline()
+                .text_size(px(12.0 * z))
+                .font_features(tnum())
+                .whitespace_nowrap()
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(human(used)))
+                .child(div().text_color(p.text_tertiary).child("\u{a0}/\u{a0}"))
+                .child(div().text_color(p.text_secondary).child(human(drive.total))),
+        )
+        .into_any_element()
+}
+
+/// Paints drive ring `share` of the way round: the whole circle in the quiet track colour, then
+/// the lit part in the accent from the top, round ends and a soft halo around it.
+fn paint_ring(bounds: Bounds<Pixels>, window: &mut Window, share: f32, z: f32, accent: Hsla, track: Hsla, halo: Hsla) {
+    let w = f32::from(bounds.size.width);
+    let h = f32::from(bounds.size.height);
+    let c = (f32::from(bounds.origin.x) + w / 2.0, f32::from(bounds.origin.y) + h / 2.0);
+    let stroke = RING_STROKE * z;
+    let r = ((w.min(h) - stroke) / 2.0).max(1.0);
+    if let Some(path) = ring_fill(&ring_band(c, r + stroke / 2.0, r - stroke / 2.0, 0.0, TAU)) {
+        window.paint_path(path, track);
+    }
+    let share = share.clamp(0.0, 1.0);
+    if share <= 0.0 {
+        return;
+    }
+    let a0 = -PI / 2.0;
+    let a1 = a0 + share * TAU;
+    if let Some(path) = ring_fill(&ring_band(c, r + stroke / 2.0 + 3.5 * z, r - stroke / 2.0 - 1.5 * z, a0, a1)) {
+        window.paint_path(path, halo);
+    }
+    if let Some(path) = ring_fill(&ring_band(c, r + stroke / 2.0, r - stroke / 2.0, a0, a1)) {
+        window.paint_path(path, accent);
+    }
+    for a in [a0, a1] {
+        if let Some(path) = ring_fill(&ring_disc((c.0 + a.cos() * r, c.1 + a.sin() * r), stroke / 2.0)) {
+            window.paint_path(path, accent);
+        }
+    }
+}
+
+fn ring_fill(pts: &[Point<Pixels>]) -> Option<Path> {
+    let mut b = PathBuilder::fill();
+    b.add_polygon(pts, true);
+    b.build().ok()
+}
+
+/// Points along the circle of radius `r` around `c` from angle `a0` to `a1`.
+fn ring_arc(c: (f32, f32), r: f32, a0: f32, a1: f32, out: &mut Vec<Point<Pixels>>) {
+    let steps = (((a1 - a0).abs() * r) / 3.0).ceil().max(2.0) as usize;
+    for k in 0..=steps {
+        let a = a0 + (a1 - a0) * k as f32 / steps as f32;
+        out.push(point(px(c.0 + a.cos() * r), px(c.1 + a.sin() * r)));
+    }
+}
+
+/// A band of a ring between two radii, from angle `a0` to `a1`.
+fn ring_band(c: (f32, f32), r_out: f32, r_in: f32, a0: f32, a1: f32) -> Vec<Point<Pixels>> {
+    let mut pts = Vec::new();
+    ring_arc(c, r_out, a0, a1, &mut pts);
+    ring_arc(c, r_in, a1, a0, &mut pts);
+    pts
+}
+
+fn ring_disc(c: (f32, f32), r: f32) -> Vec<Point<Pixels>> {
+    let mut pts = Vec::new();
+    ring_arc(c, r, 0.0, TAU, &mut pts);
+    pts
 }
 
 /// A fast-scan tree is only trusted when it looks like the drive: a real tree whose total is in

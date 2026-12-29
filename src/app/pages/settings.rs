@@ -18,7 +18,9 @@ impl Sweep {
     /// Saves the settings, rebuilds the palette (an accent change shows at once) and redraws.
     pub(in crate::app) fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let _ = self.settings.save(&self.settings_path);
+        self.look = look::theme_override(self.raw_look.clone(), self.settings.theme.as_deref(), look::windows_build());
         self.p = self.palette_for(self.glass_shown);
+        Theme::change(if self.look.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
         sync_kit_theme(cx, &self.p);
         cx.notify();
     }
@@ -129,6 +131,50 @@ impl Sweep {
                     .child(swatches),
             )
             .child(div().w_full().h(px(1.0)).bg(p.border));
+
+        // window look: follow rustyfiles, or pick one here (HyperGlass included)
+        {
+            let current_theme = self.settings.theme.clone();
+            let choices: [(&str, Option<&str>, &str, &str); 4] = [
+                ("auto", None, ICON_MONITOR, t("Follow rustyfiles", "rustyfiles'ı izle", "Wie rustyfiles", "Seguir a rustyfiles", "rustyfiles 따르기")),
+                ("dark", Some("dark"), ICON_MOON, t("Dark", "Koyu", "Dunkel", "Oscuro", "어둡게")),
+                ("light", Some("light"), ICON_SUN, t("Light", "Açık", "Hell", "Claro", "밝게")),
+                ("hyperglass", Some("hyperglass"), ICON_DROPLETS, "HyperGlass"),
+            ];
+            let mut row = h_flex().w_full().items_center().gap(px(8.0 * z)).flex_wrap();
+            for (id, val, glyph, label) in choices {
+                let selected = current_theme == val.map(|v| v.to_string());
+                let val = val.map(|v| v.to_string());
+                let on_pick = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    this.settings.theme = val.clone();
+                    this.settings_changed(cx);
+                });
+                row = row.child(
+                    h_flex()
+                        .id(ElementId::Name(format!("rs-theme-{id}").into()))
+                        .cursor_pointer()
+                        .items_center()
+                        .gap(px(6.0 * z))
+                        .h(px(30.0 * z))
+                        .px(px(11.0 * z))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(if selected { Hsla { a: 0.72, ..p.accent } } else { p.border })
+                        .bg(if selected { Hsla { a: if p.dark { 0.18 } else { 0.12 }, ..p.accent } } else { p.tile_bg })
+                        .when(selected && p.fx, |d| {
+                            d.shadow(vec![BoxShadow::new(px(0.), px(1.0), Hsla { a: 0.30, ..p.accent }).blur_radius(px(9.0 * z))])
+                        })
+                        .hover(|s| s.border_color(Hsla { a: 0.55, ..p.accent }))
+                        .on_click(on_pick)
+                        .child(icon(glyph, 13.5 * z, if selected { p.accent } else { p.text_secondary }))
+                        .child(div().text_size(px(12.0 * z)).text_color(if selected { p.text } else { p.text_secondary }).child(label)),
+                );
+            }
+            card = card
+                .child(div().text_size(px(10.5 * z)).text_color(p.text_tertiary).child(t("Look", "Görünüm", "Erscheinungsbild", "Aspecto", "테마")))
+                .child(row);
+        }
+        card = card.child(div().w_full().h(px(1.0)).bg(p.border));
 
         // visual effects: the one switch for machines short on memory
         let fx_on = !self.settings.reduced;

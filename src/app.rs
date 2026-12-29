@@ -2,7 +2,7 @@
 //! with the list kept as the detail view behind "Choose what to clean". Copy stays plain: no
 //! folder names nobody knows, no lock files, no jargon.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -44,6 +44,15 @@ const ICON_PAUSE: &str = "icons/circle-pause.svg";
 const ICON_SPARKLES: &str = "icons/sparkles.svg";
 const ICON_LOCK: &str = "icons/lock.svg";
 const ICON_SETTINGS: &str = "icons/settings.svg";
+const ICON_DISK: &str = "icons/hard-drive.svg";
+const ICON_USAGE: &str = "icons/chart-pie.svg";
+const ICON_LARGE: &str = "icons/files.svg";
+const ICON_MEMORY: &str = "icons/cpu.svg";
+const ICON_STARTUP: &str = "icons/rocket.svg";
+const ICON_MONITOR: &str = "icons/monitor.svg";
+const ICON_MOON: &str = "icons/moon.svg";
+const ICON_SUN: &str = "icons/sun.svg";
+const ICON_DROPLETS: &str = "icons/droplets.svg";
 
 /// What one clean did, for the summary card.
 struct Summary {
@@ -112,6 +121,8 @@ struct UsageView {
 pub struct Sweep {
     focus: FocusHandle,
     look: Look,
+    /// The look as rustyfiles handed it over, before this window's own theme pick.
+    raw_look: Look,
     p: Palette,
     look_watch: Watch,
     theme_arg: Option<String>,
@@ -156,6 +167,8 @@ pub struct Sweep {
     /// What starts at sign-in, read when the Startup page opens and after every switch.
     startup: Option<Vec<startup::Entry>>,
     startup_error: Option<String>,
+    /// Each startup program's own icon, by command line, read once from the exe it runs.
+    startup_icons: HashMap<String, Arc<RenderImage>>,
     /// Whether the weekly clean is registered in Task Scheduler.
     scheduled: bool,
     schedule_error: Option<String>,
@@ -185,6 +198,9 @@ pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
                     look::fallback(theme_arg.as_deref(), system_dark, build)
                 }
             };
+            let own_settings = Settings::load(&settings_path());
+            let raw_resolved = resolved;
+            let resolved = look::theme_override(raw_resolved.clone(), own_settings.theme.as_deref(), build);
             i18n::set_language(resolved.language.as_deref().or(lang_arg.as_deref()));
             let p = resolved.palette;
             Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
@@ -210,8 +226,9 @@ pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
             let theme_for_view = theme_arg.clone();
             let lang_for_view = lang_arg.clone();
             let initial = resolved.clone();
+            let initial_raw = raw_resolved.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Sweep::new(initial.clone(), look_watch, theme_for_view.clone(), lang_for_view.clone(), window, cx))
+                cx.new(|cx| Sweep::new(initial.clone(), initial_raw.clone(), look_watch, theme_for_view.clone(), lang_for_view.clone(), window, cx))
             })
             .detach_and_log_err(cx);
         });
@@ -498,12 +515,24 @@ fn stagger(p: Palette, idx: usize, row: Div) -> AnyElement {
 }
 
 /// Fades a freshly mounted page in over a quarter of a second.
+/// One page coming in (rustyfiles navigation): 220 ms, the fade leads through the first 45% and
+/// the body then rises the last 24 px on the decelerate curve, so a tab switch lands softly.
 fn fade_page(p: Palette, id: &'static str, el: AnyElement) -> AnyElement {
     let base = v_flex().flex_1().min_h(px(0.0)).w_full();
     if p.fx {
-        base.with_animation(id, Animation::new(Duration::from_millis(260)), |e, d| e.opacity(d.clamp(0.0, 1.0)))
-            .child(el)
-            .into_any_element()
+        base.with_animation(
+            id,
+            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+            |e, d| {
+                let t = d.clamp(0.0, 1.0);
+                let fade = (t / 0.45).clamp(0.0, 1.0);
+                let slide = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
+                let rest = (1.0 - slide).powi(3);
+                e.opacity(1.0 - (1.0 - fade) * (1.0 - fade)).mt(px(24.0 * rest))
+            },
+        )
+        .child(el)
+        .into_any_element()
     } else {
         base.child(el).into_any_element()
     }
@@ -542,7 +571,7 @@ fn sweep_line(p: Palette) -> AnyElement {
 // ------------------------------------------------------------------------ the view ----
 
 impl Sweep {
-    fn new(look: Look, look_watch: Watch, theme_arg: Option<String>, lang_arg: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(look: Look, raw_look: Look, look_watch: Watch, theme_arg: Option<String>, lang_arg: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings_path = settings_path();
         let settings = Settings::load(&settings_path);
         let p = match settings.accent.as_deref().and_then(palette::parse_hex) {
@@ -552,6 +581,7 @@ impl Sweep {
         let mut this = Sweep {
             focus: cx.focus_handle(),
             look,
+            raw_look,
             p,
             look_watch,
             theme_arg,
@@ -583,6 +613,7 @@ impl Sweep {
             mem_polling: false,
             startup: None,
             startup_error: None,
+            startup_icons: HashMap::new(),
             scheduled: schedule::installed(),
             schedule_error: None,
             large: None,
@@ -846,7 +877,15 @@ impl Sweep {
     }
 
     fn reload_startup(&mut self) {
-        self.startup = Some(startup::list());
+        let entries = startup::list();
+        for e in &entries {
+            if !self.startup_icons.contains_key(&e.command)
+                && let Some(icon) = crate::icons::for_command(&e.command)
+            {
+                self.startup_icons.insert(e.command.clone(), icon);
+            }
+        }
+        self.startup = Some(entries);
     }
 
     /// Switches one of your own entries the way Task Manager does. The list is read again from
@@ -987,6 +1026,8 @@ impl Sweep {
                 look::fallback(self.theme_arg.as_deref(), system_dark, build)
             }
         };
+        self.raw_look = new_look.clone();
+        let new_look = look::theme_override(new_look, self.settings.theme.as_deref(), build);
         i18n::set_language(new_look.language.as_deref().or(self.lang_arg.as_deref()));
         Theme::change(if new_look.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
         let shown = self.glass_shown;
@@ -1824,7 +1865,7 @@ impl Sweep {
             this.page = Page::Settings;
             cx.notify();
         });
-        let tab = |id: &'static str, label: &'static str, active: bool, click: ClickHandler| -> AnyElement {
+        let tab = |id: &'static str, glyph: &'static str, label: &'static str, active: bool, click: ClickHandler| -> AnyElement {
             let base = div()
                 .id(ElementId::Name(id.into()))
                 .h(px(28.0 * z))
@@ -1832,11 +1873,13 @@ impl Sweep {
                 .flex()
                 .items_center()
                 .rounded(px(7.0))
+                .gap(px(5.0 * z))
                 .border_1()
                 .text_size(px(12.5 * z))
                 .cursor_pointer()
                 .tab_index(0)
                 .on_click(click)
+                .child(icon(glyph, 13.5 * z, p.text_secondary))
                 .child(label);
             if active {
                 base.bg(Hsla { a: if p.dark { 0.17 } else { 0.13 }, ..p.accent })
@@ -1864,11 +1907,11 @@ impl Sweep {
             .bg(p.hover)
             .border_1()
             .border_color(p.border)
-            .child(tab("rs-page-disk", t("Disk", "Disk", "Datenträger", "Disco", "디스크"), self.page == Page::Disk, Box::new(on_disk)))
-            .child(tab("rs-page-usage", t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량"), self.page == Page::Usage, Box::new(on_usage)))
-            .child(tab("rs-page-large", t("Large files", "Büyük dosyalar", "Große Dateien", "Archivos grandes", "큰 파일"), self.page == Page::Large, Box::new(on_large)))
-            .child(tab("rs-page-memory", t("Memory", "Bellek", "Arbeitsspeicher", "Memoria", "메모리"), self.page == Page::Memory, Box::new(on_memory)))
-            .child(tab("rs-page-startup", t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)));
+            .child(tab("rs-page-disk", ICON_DISK, t("Disk", "Disk", "Datenträger", "Disco", "디스크"), self.page == Page::Disk, Box::new(on_disk)))
+            .child(tab("rs-page-usage", ICON_USAGE, t("Usage", "Kullanım", "Speicherbelegung", "Uso", "사용량"), self.page == Page::Usage, Box::new(on_usage)))
+            .child(tab("rs-page-large", ICON_LARGE, t("Large files", "Büyük dosyalar", "Große Dateien", "Archivos grandes", "큰 파일"), self.page == Page::Large, Box::new(on_large)))
+            .child(tab("rs-page-memory", ICON_MEMORY, t("Memory", "Bellek", "Arbeitsspeicher", "Memoria", "메모리"), self.page == Page::Memory, Box::new(on_memory)))
+            .child(tab("rs-page-startup", ICON_STARTUP, t("Startup", "Başlangıç", "Autostart", "Inicio", "시작 프로그램"), self.page == Page::Startup, Box::new(on_startup)));
         // Settings sits apart at the right end, behind a gear, rather than as a sixth tab in the row
         let settings_on = self.page == Page::Settings;
         let gear = h_flex()

@@ -22,6 +22,8 @@ pub struct Settings {
     pub admin_scan: bool,
     /// Plain look: no glows, shadows or motion, for machines short on memory. Off unless picked.
     pub reduced: bool,
+    /// Window look picked here: None follows rustyfiles' look file; else dark, light or hyperglass.
+    pub theme: Option<String>,
 }
 
 impl Settings {

@@ -7,6 +7,7 @@
 mod app;
 mod glass;
 mod i18n;
+mod icons;
 mod look;
 mod palette;
 
