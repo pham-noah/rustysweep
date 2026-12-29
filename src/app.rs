@@ -115,6 +115,9 @@ struct UsageView {
     report: Option<usage::Usage>,
     scanning: bool,
     current: usize,
+    /// Usage view options: rows sorted by name instead of size, and the treemap in place of the list.
+    sort_alpha: bool,
+    treemap: bool,
 }
 
 pub struct Sweep {
@@ -181,6 +184,8 @@ pub struct Sweep {
     usage_id: u64,
     /// Latest GitHub release tag when it is newer than this build.
     update_found: Option<String>,
+    /// Where the last Usage CSV export went.
+    export_note: Option<String>,
 }
 
 pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
@@ -677,6 +682,7 @@ impl Sweep {
             usage: None,
             usage_id: 0,
             update_found: None,
+            export_note: None,
         };
         this.begin_scan(cx);
         if this.settings.update_check {

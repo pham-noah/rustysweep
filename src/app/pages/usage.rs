@@ -26,6 +26,8 @@ impl Sweep {
             report: None,
             scanning: true,
             current: 0,
+            sort_alpha: false,
+            treemap: false,
         });
         cx.notify();
         let admin = self.settings.admin_scan;
@@ -349,14 +351,75 @@ impl Sweep {
                                     .child(t("in this folder", "bu klasörde", "in diesem Ordner", "en esta carpeta", "이 폴더에서")),
                             ),
                     )
-                    .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(i18n::usage_here(u.children(cur).len(), node.files)));
+                    .child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(i18n::usage_here(u.children(cur).len(), node.files)))
+                    .child({
+                        let mut folder = std::path::PathBuf::from(u.node(0).name.clone());
+                        for &idx in chain.iter().skip(1) {
+                            folder.push(&u.node(idx).name);
+                        }
+                        let folder_open = folder.clone();
+                        let open_f = cx.listener(move |_this, _: &ClickEvent, _w, _cx| {
+                            let _ = std::process::Command::new("explorer.exe").arg(&folder_open).spawn();
+                        });
+                        let csv_path = folder.clone();
+                        let csv_drive = v.drive.name.clone();
+                        let export = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            let docs = Roots::from_env().user_profile.join("Documents");
+                            let out = docs.join(format!("rustysweep-usage-{csv_drive}.csv"));
+                            if let Some(v) = this.usage.as_ref()
+                                && let Some(u) = &v.report
+                            {
+                                let cur = v.current.min(u.nodes.len().saturating_sub(1));
+                                let mut text = String::from("name,bytes\n");
+                                for &c in u.children(cur) {
+                                    let n = u.node(c);
+                                    text.push_str(&format!("\"{}\",{}\n", n.name.replace('"', "\"\""), n.bytes));
+                                }
+                                let _ = std::fs::write(&out, text);
+                                this.export_note = Some(out.display().to_string());
+                            }
+                            cx.notify();
+                        });
+                        let sort_toggle = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            if let Some(v) = this.usage.as_mut() {
+                                v.sort_alpha = !v.sort_alpha;
+                            }
+                            cx.notify();
+                        });
+                        let view_toggle = cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            if let Some(v) = this.usage.as_mut() {
+                                v.treemap = !v.treemap;
+                            }
+                            cx.notify();
+                        });
+                        let _ = &csv_path;
+                        let sort_label = if v.sort_alpha { t("Sort: name", "Sırala: ad", "Sortierung: Name", "Orden: nombre", "정렬: 이름") } else { t("Sort: size", "Sırala: boyut", "Sortierung: Größe", "Orden: tamaño", "정렬: 크기") };
+                        let view_label = if v.treemap { t("List", "Liste", "Liste", "Lista", "목록") } else { t("Treemap", "Alan haritası", "Treemap", "Mapa", "트리맵") };
+                        h_flex().w_full().items_center().gap(px(6.0 * z)).flex_wrap()
+                            .child(button("rs-usage-open", t("Open in Explorer", "Gezginde aç", "Im Explorer öffnen", "Abrir en Explorador", "탐색기에서 열기"), Btn::Quiet, None, true, z, p, open_f))
+                            .child(button("rs-usage-sort", sort_label, Btn::Quiet, None, true, z, p, sort_toggle))
+                            .child(button("rs-usage-view", view_label, Btn::Quiet, None, true, z, p, view_toggle))
+                            .child(button("rs-usage-csv", t("Export CSV", "CSV aktar", "CSV exportieren", "Exportar CSV", "CSV 내보내기"), Btn::Quiet, None, true, z, p, export))
+                            .children(self.export_note.as_ref().map(|n| div().text_size(px(10.5 * z)).text_color(p.text_tertiary).child(n.clone())))
+                    });
                 if !u.complete {
                     header = header.child(div().text_size(px(11.5 * z)).text_color(p.text_tertiary).child(stopped_early));
                 }
                 let all = u.children(cur);
-                let shown = all.len().min(USAGE_ROWS);
+                let ordered: Vec<usize> = if v.sort_alpha {
+                    let mut o = all.to_vec();
+                    o.sort_by_key(|&c| u.node(c).name.to_lowercase());
+                    o
+                } else {
+                    all.to_vec()
+                };
+                let shown = ordered.len().min(USAGE_ROWS);
                 let mut rows: Vec<AnyElement> = Vec::new();
-                for &c in &all[..shown] {
+                if v.treemap {
+                    let boxes: Vec<usize> = ordered.iter().copied().take(40).collect();
+                    rows.push(treemap(u, &boxes, 0, z, p, cx));
+                }
+                for &c in &ordered[..shown] {
                     let n = u.node(c);
                     let share = (n.bytes as f32 / parent_bytes).clamp(0.0, 1.0);
                     let pct = (share * 100.0).round() as u32;
@@ -466,6 +529,71 @@ impl Sweep {
         };
         top.child(body).into_any_element()
     }
+}
+
+/// A slice-and-dice treemap of folders: each tile's area follows its bytes, two levels deep,
+/// alternating rows and columns; clicking a tile opens that folder in the list.
+fn treemap(u: &usage::Usage, list: &[usize], depth: u8, z: f32, p: Palette, cx: &mut Context<Sweep>) -> AnyElement {
+    let total: u64 = list.iter().map(|&c| u.node(c).bytes.max(1)).sum::<u64>().max(1);
+    let horizontal = depth % 2 == 0;
+    let mut cont = if horizontal { h_flex() } else { v_flex() };
+    cont = cont.w_full().h_full();
+    if depth >= 2 || list.len() <= 1 || total == 0 {
+        if let Some(&c) = list.first() {
+            let n = u.node(c);
+            let share = (n.bytes as f32 / total as f32).clamp(0.0, 1.0);
+            let alpha = 0.16 + 0.45 * (n.bytes as f32 / u.node(list[0]).bytes.max(1) as f32).min(1.0);
+            let _ = share;
+            let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                if let Some(v) = this.usage.as_mut() {
+                    v.current = c;
+                    v.treemap = false;
+                }
+                cx.notify();
+            });
+            let label = if n.name.is_empty() { n.name.clone() } else { n.name.chars().take(18).collect::<String>() };
+            return h_flex()
+                .id(ElementId::Name(format!("rs-tm-{c}").into()))
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .p(px(4.0 * z))
+                .items_end()
+                .cursor_pointer()
+                .bg(Hsla { a: alpha, ..p.accent })
+                .border_1()
+                .border_color(Hsla { a: 0.25, ..p.border_strong })
+                .hover(|s| s.border_color(p.accent))
+                .on_click(on)
+                .child(div().text_size(px(10.0 * z)).text_color(p.text).overflow_hidden().whitespace_nowrap().child(label))
+                .into_any_element();
+        }
+        return div().into_any_element();
+    }
+    // split into two halves around half the weight so tiles keep close to proportional area
+    let mut acc = 0u64;
+    let mut cut = 1usize;
+    for (i, &c) in list.iter().enumerate() {
+        acc += u.node(c).bytes.max(1);
+        if acc >= total / 2 && i + 1 < list.len() {
+            cut = i + 1;
+            break;
+        }
+    }
+    for part in [&list[..cut], &list[cut..]] {
+        if part.is_empty() {
+            continue;
+        }
+        let w: u64 = part.iter().map(|&c| u.node(c).bytes.max(1)).sum();
+        let share = (w as f32 / total as f32).clamp(0.02, 1.0);
+        let child = treemap(u, part, depth + 1, z, p, cx);
+        cont = if horizontal {
+            cont.child(div().h_full().w(relative(share)).min_w(px(0.0)).min_h(px(0.0)).child(child))
+        } else {
+            cont.child(div().w_full().h(relative(share)).min_w(px(0.0)).min_h(px(0.0)).child(child))
+        };
+    }
+    div().w_full().h(px(220.0 * z)).rounded(px(8.0)).overflow_hidden().border_1().border_color(p.border).child(cont).into_any_element()
 }
 
 // ------------------------------------------------------------------ the drive ring ----
