@@ -134,7 +134,7 @@ pub fn item_title(en: &str) -> String {
         "Windows internet cache" => t("Windows internet cache", "Windows internet önbelleği", "Windows-Internetcache", "Caché de Internet de Windows", "Windows 인터넷 캐시").to_string(),
         "DirectX shader cache" => t("DirectX shader cache", "DirectX gölgelendirici önbelleği", "DirectX-Shader-Cache", "Caché de sombreadores de DirectX", "DirectX 셰이더 캐시").to_string(),
         "Windows Error Reporting queue" => t("Windows Error Reporting queue", "Windows Hata Bildirimi kuyruğu", "Windows-Fehlerberichtswarteschlange", "Cola de informes de errores de Windows", "Windows 오류 보고 대기열").to_string(),
-        "npm cache (roaming)" => t("npm cache (roaming)", "npm önbelleği (dolaşım)", "npm-Cache (Roaming)", "Caché de npm (itinerancia)", "npm 캐시(로밍)").to_string(),
+        "npm cache (roaming)" => t("npm cache (roaming)", "npm önbelleği (gezici)", "npm-Cache (Roaming)", "Caché de npm (itinerancia)", "npm 캐시(로밍)").to_string(),
         "Yarn cache" => t("Yarn cache", "Yarn önbelleği", "Yarn-Cache", "Caché de Yarn", "Yarn 캐시").to_string(),
         "pnpm store" => t("pnpm store", "pnpm deposu", "pnpm-Speicher", "Almacén de pnpm", "pnpm 저장소").to_string(),
         "uv cache" => t("uv cache", "uv önbelleği", "uv-Cache", "Caché de uv", "uv 캐시").to_string(),
