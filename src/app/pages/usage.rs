@@ -29,6 +29,7 @@ impl Sweep {
             sort_alpha: false,
             treemap: false,
             filter: String::new(),
+            hover: None,
         });
         cx.notify();
         let admin = self.settings.admin_scan;
@@ -396,6 +397,7 @@ impl Sweep {
                         let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
                             if let Some(v) = this.usage.as_mut() {
                                 v.current = idx;
+                                v.hover = None;
                             }
                             cx.notify();
                         });
@@ -551,6 +553,7 @@ impl Sweep {
                     let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         if let Some(v) = this.usage.as_mut() {
                             v.current = c;
+                            v.hover = None;
                         }
                         cx.notify();
                     });
@@ -651,7 +654,7 @@ impl Sweep {
                                 .min_h(px(0.0))
                                 .w_full()
                                 .pb(px(12.0 * z))
-                                .child(treemap(u, &ordered, z, p, cx, map_w, map_h)),
+                                .child(treemap(u, &ordered, z, p, cx, map_w, map_h, &v.drive.root, v.hover, v.current)),
                         );
                     }
                     col.into_any_element()
@@ -1006,6 +1009,7 @@ fn tm_tile(
     z: f32,
     p: Palette,
     out: &mut Vec<AnyElement>,
+    drawn: &mut Vec<(usize, TmRect)>,
     cx: &mut Context<Sweep>,
 ) {
     let n = u.node(id);
@@ -1019,8 +1023,24 @@ fn tm_tile(
     let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
         if let Some(v) = this.usage.as_mut() {
             v.current = id;
+            v.hover = None;
         }
         cx.notify();
+    });
+    let on_hover = cx.listener(move |this, hovered: &bool, _w, cx| {
+        if let Some(v) = this.usage.as_mut() {
+            let next = if *hovered {
+                Some(id)
+            } else if v.hover == Some(id) {
+                None
+            } else {
+                v.hover
+            };
+            if v.hover != next {
+                v.hover = next;
+                cx.notify();
+            }
+        }
     });
     // subfolders worth drawing inside: at least half a percent of this folder, the biggest few
     const NEST: [(f32, f32); 2] = [(120.0, 84.0), (96.0, 64.0)];
@@ -1087,9 +1107,11 @@ fn tm_tile(
             .p(px((if depth == 0 { 1.5 } else { 1.0 }) * z))
             .cursor_pointer()
             .on_click(on)
+            .on_hover(on_hover)
             .child(body)
             .into_any_element(),
     );
+    drawn.push((id, r));
     if !nesting {
         return;
     }
@@ -1110,7 +1132,7 @@ fn tm_tile(
     let kw: Vec<f64> = kids.iter().map(|&k| u.node(k).bytes.max(1) as f64).collect();
     let krects = squarify(&kw, inner);
     for (j, (&k, &kr)) in kids.iter().zip(krects.iter()).enumerate() {
-        tm_tile(u, k, kr, depth + 1, hue, variant + 1 + j, aspect, ppu, z, p, out, cx);
+        tm_tile(u, k, kr, depth + 1, hue, variant + 1 + j, aspect, ppu, z, p, out, drawn, cx);
     }
 }
 
@@ -1118,7 +1140,19 @@ fn tm_tile(
 /// by rank, with subfolders nested inside their parent as deep as they stay readable; a click
 /// walks into a folder and the breadcrumb walks back out. `w_px` and `h_px` are the map's size on
 /// screen, used both for the layout's proportions and to decide what fits inside a tile.
-fn treemap(u: &usage::Usage, list: &[usize], z: f32, p: Palette, cx: &mut Context<Sweep>, w_px: f32, h_px: f32) -> AnyElement {
+#[allow(clippy::too_many_arguments)]
+fn treemap(
+    u: &usage::Usage,
+    list: &[usize],
+    z: f32,
+    p: Palette,
+    cx: &mut Context<Sweep>,
+    w_px: f32,
+    h_px: f32,
+    root: &std::path::Path,
+    hover: Option<usize>,
+    cur: usize,
+) -> AnyElement {
     let mut ids: Vec<usize> = list.to_vec();
     ids.sort_by(|a, b| u.node(*b).bytes.cmp(&u.node(*a).bytes).then_with(|| u.node(*a).name.cmp(&u.node(*b).name)));
     ids.truncate(TM_TOP);
@@ -1128,10 +1162,55 @@ fn treemap(u: &usage::Usage, list: &[usize], z: f32, p: Palette, cx: &mut Contex
     let weights: Vec<f64> = ids.iter().map(|&c| u.node(c).bytes.max(1) as f64).collect();
     let rects = squarify(&weights, canvas);
     let mut tiles: Vec<AnyElement> = Vec::new();
+    let mut drawn: Vec<(usize, TmRect)> = Vec::new();
     for (i, (&c, &r)) in ids.iter().zip(rects.iter()).enumerate() {
-        tm_tile(u, c, r, 0, tile_hue(p.accent.h, i), 0, aspect, ppu, z, p, &mut tiles, cx);
+        tm_tile(u, c, r, 0, tile_hue(p.accent.h, i), 0, aspect, ppu, z, p, &mut tiles, &mut drawn, cx);
     }
-    div()
+    // the tooltip for the tile under the pointer: its full path and its share of its parent,
+    // kept inside the map's box so the clipped corners never cut it
+    let tip = hover.and_then(|h| drawn.iter().find(|(id, _)| *id == h).map(|&(_, r)| (h, r))).map(|(h, r)| {
+        let n = u.node(h);
+        let parent = if n.parent == usize::MAX { h } else { n.parent };
+        let share = n.bytes as f64 * 100.0 / u.node(parent).bytes.max(1) as f64;
+        let path = folder_path(u, h, root);
+        let (bg, fg, sub) = if p.dark {
+            (Hsla { h: 0.0, s: 0.0, l: 0.09, a: 0.97 }, Hsla { h: 0.0, s: 0.0, l: 1.0, a: 0.96 }, Hsla { a: 0.70, ..p.text })
+        } else {
+            (Hsla { h: 0.0, s: 0.0, l: 0.99, a: 0.98 }, Hsla { h: 0.0, s: 0.0, l: 0.10, a: 0.95 }, p.text_secondary)
+        };
+        let max_left = ((w_px - 356.0) / w_px.max(1.0)).max(0.0);
+        let max_top = ((h_px - 66.0) / h_px.max(1.0)).max(0.0);
+        let left = ((r.x / aspect) as f32).clamp(0.0, max_left);
+        let top = ((r.y + 0.012) as f32).clamp(0.0, max_top);
+        div()
+            .absolute()
+            .left(relative(left))
+            .top(relative(top))
+            .max_w(px(340.0 * z))
+            .px(px(8.0 * z))
+            .py(px(6.0 * z))
+            .rounded(px(7.0 * z))
+            .bg(bg)
+            .border_1()
+            .border_color(Hsla { a: 0.45, ..p.accent })
+            .when(p.glow, |d| {
+                d.shadow(vec![BoxShadow::new(px(0.0), px(4.0 * z), Hsla { a: 0.45, ..p.text }).blur_radius(px(12.0 * z))])
+            })
+            .child(
+                v_flex()
+                    .gap(px(2.0 * z))
+                    .child(div().text_size(px(11.5 * z)).text_color(fg).whitespace_normal().child(path))
+                    .child(
+                        div()
+                            .text_size(px(10.5 * z))
+                            .font_features(tnum())
+                            .text_color(sub)
+                            .child(format!("{} · {:.1}%", human(n.bytes), share)),
+                    ),
+            )
+            .into_any_element()
+    });
+    let mut map = div()
         .id("rs-treemap")
         .relative()
         .size_full()
@@ -1140,8 +1219,44 @@ fn treemap(u: &usage::Usage, list: &[usize], z: f32, p: Palette, cx: &mut Contex
         .rounded(px(10.0 * z))
         .overflow_hidden()
         .bg(Hsla { a: if p.dark { 0.30 } else { 0.06 }, ..p.text })
-        .children(tiles)
-        .into_any_element()
+        .children(tiles);
+    if let Some(t) = tip {
+        map = map.child(t);
+    }
+    // a tile click walks into its folder and the new map grows out from a slightly smaller box
+    // into place, so the step reads as a zoom into what was clicked
+    if p.fx {
+        div()
+            .size_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .with_animation(
+                ElementId::Name(format!("rs-tm-zoom-{cur}").into()),
+                Animation::new(Duration::from_millis(190)).with_easing(ease_out_quint()),
+                move |el, d| {
+                    let t = d.clamp(0.0, 1.0);
+                    let inset = (1.0 - t) * 22.0 * z;
+                    el.px(px(inset)).py(px(inset)).opacity(t)
+                },
+            )
+            .child(map)
+            .into_any_element()
+    } else {
+        div().size_full().min_w(px(0.0)).min_h(px(0.0)).child(map).into_any_element()
+    }
+}
+
+/// The full path of a folder in the tree: the drive root, then each name down to it.
+fn folder_path(u: &usage::Usage, id: usize, root: &std::path::Path) -> String {
+    let mut out = root.to_string_lossy().replace('/', "\\");
+    while out.ends_with('\\') {
+        out.pop();
+    }
+    for &k in u.chain(id).iter().skip(1) {
+        out.push('\\');
+        out.push_str(&u.node(k).name);
+    }
+    out
 }
 
 // ------------------------------------------------------------------ the drive ring ----

@@ -122,7 +122,8 @@ the extensions that take the most room; type in **Filter folders** to narrow the
 the names that match. A second scan also says how the drive changed since the saved one
 (`Last scan: +1.2 GB since 2026-12-29`) and marks the top folders that grew. **Treemap** draws
 the open folder as tiles sized by bytes and coloured by rank, the largest subfolders nested
-inside their parent; click a tile to open that folder and the breadcrumb to go back.
+inside their parent; hover a tile for its full path and its share of the folder above, click
+a tile to zoom into that folder and the breadcrumb to go back.
 `rustysweep --usage C:\` prints the same
 tree from a command line (`--depth N`, `--json`).
 

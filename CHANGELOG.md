@@ -1,13 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 - 2026-12-30
 
 ### Look and feel
 - One full-height card per page, denser rows, Settings behind the gear.
 - Premium pass: layered card shadows and accent wash, gradient primary buttons, accent tint on the active tab and selected drive, row cascade, bar growth, quiet buttons lift on hover.
 - Scan rim light runs for every busy job (clean, Usage walk, large-file walk), not only the Disk scan.
 - Disk rows show a pause badge or accent tick instead of sentences; the never-clean lock glows when set; the weekly clean is an animated switch with a sparkle.
-- Disk: each app row shows the program's own icon where it can be found from the cache folders or the running processes, and the state is one badge beside the name (the duplicate leading mark is gone).
+- Disk: each app row shows the program's own icon where it can be found from the cache folders or the running processes, and the state is one badge beside the name (the duplicate leading mark is gone). A row that is no program shows a glyph of what kind of cache it is (globe, monitor, drive, code, trash) instead of a letter tile; the Google DriveFS webview cache now finds the DriveFS icon.
 - Tab bar has a glyph for every tab; switching tabs slides and fades the page.
 - Memory: cached is warm amber, free is faint neutral, in use is the accent.
 - Usage: one ring instrument per drive with letter, percent and `used / total`; sweep animates when Visual effects is on.
@@ -24,7 +24,8 @@
 - Admin fast scan (MFT) stays opt-in behind a UAC prompt with automatic fallback; ordinary walk is already the parallel bulk-listing walk.
 - File types: bytes per extension over the whole drive (lowercase, `no extension` for files without one), ranked largest first beside the biggest files.
 - Biggest files on the drive: the 200 largest files, each opening Explorer on the file.
-- Filter folders: type in the Usage header to narrow the open folder's rows to matching names.
+- Filter folders: type in the Usage header to narrow the open folder's rows to matching names (Escape clears it); in Treemap the same filter narrows the tiles.
+- Treemap: hover a tile for its full path and share of its parent in a tooltip; clicking a tile animates the new map zooming into place.
 - Compare: each scan is checked against the saved one (`Last scan: +X since <date>`) and top folders that grew get an `Up` chip.
 - Saved Usage trees move to `RSUSE2`: file types, the largest files (with their folders) and the scan time are kept with the tree, so warm scans keep them and compare against the last one.
 

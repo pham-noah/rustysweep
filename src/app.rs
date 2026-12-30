@@ -138,6 +138,8 @@ struct UsageView {
     treemap: bool,
     /// What was typed in the filter box: only folders whose name contains it are listed.
     filter: String,
+    /// The folder whose treemap tile the pointer is over, for the tooltip.
+    hover: Option<usize>,
 }
 
 pub struct Sweep {
@@ -412,7 +414,7 @@ fn human(bytes: u64) -> String {
 /// (a bare command like `rundll32`, or a program that refuses the query) — the first letter of its
 /// name on a tinted tile, so every row still has something of its own to be recognised by.
 /// `side` is the tile's edge in already-scaled pixels.
-pub(in crate::app) fn app_tile(name: &str, icon: Option<Arc<RenderImage>>, side: f32, p: Palette) -> AnyElement {
+pub(in crate::app) fn app_tile(name: &str, image: Option<Arc<RenderImage>>, glyph: Option<&'static str>, side: f32, p: Palette) -> AnyElement {
     let tile = div()
         .flex_shrink_0()
         .w(px(side))
@@ -423,11 +425,18 @@ pub(in crate::app) fn app_tile(name: &str, icon: Option<Arc<RenderImage>>, side:
         .rounded(px(side * 0.26))
         .overflow_hidden()
         .border_1();
-    match icon {
+    match image {
         Some(image) => tile
             .bg(p.tile_bg)
             .border_color(p.border)
             .child(img(image).size(px(side * 0.76)).object_fit(ObjectFit::Contain))
+            .into_any_element(),
+        // a cache that is no program gets the glyph of its kind (globe, monitor, trash ...), so
+        // the tile says what it stands for instead of looking like an app whose icon went missing
+        None if glyph.is_some() => tile
+            .bg(p.tile_bg)
+            .border_color(p.border)
+            .child(icon(glyph.unwrap_or("icons/package.svg"), side * 0.54, p.text_secondary))
             .into_any_element(),
         None => {
             let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".to_string());
@@ -436,6 +445,18 @@ pub(in crate::app) fn app_tile(name: &str, icon: Option<Arc<RenderImage>>, side:
                 .child(div().text_size(px(side * 0.42)).font_weight(FontWeight::BOLD).text_color(p.accent).child(letter))
                 .into_any_element()
         }
+    }
+}
+
+/// The glyph a Disk row that is not a program gets, by the kind of cache it holds.
+fn group_glyph(g: Group) -> &'static str {
+    match g {
+        Group::Browsers => "icons/globe.svg",
+        Group::Apps => "icons/app-window.svg",
+        Group::Graphics => "icons/monitor.svg",
+        Group::Windows => "icons/hard-drive.svg",
+        Group::Dev => "icons/code.svg",
+        Group::Recycle => "icons/trash.svg",
     }
 }
 
@@ -2300,8 +2321,12 @@ impl Sweep {
                         if p.glow { s.shadow_xs() } else { s }
                     });
                 // the app's own face beside the row, like the Startup and Memory lists
-                let row_icon = r.ids.first().and_then(|id| self.disk_icons.get(id)).cloned();
-                row = row.child(app_tile(&r.title, row_icon, 26.0 * z, p));
+                let first_id = r.ids.first();
+                let row_icon = first_id.and_then(|id| self.disk_icons.get(id)).cloned();
+                let row_group = first_id
+                    .and_then(|id| self.scan.as_ref()?.found.iter().find(|f| &f.item.id == id))
+                    .map(|f| f.item.group);
+                row = row.child(app_tile(&r.title, row_icon, row_group.map(group_glyph), 26.0 * z, p));
                 if self.advanced {
                     let id = r.ids.first().cloned().unwrap_or_default();
                     let id2 = id.clone();

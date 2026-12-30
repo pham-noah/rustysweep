@@ -155,7 +155,7 @@ fn in_install_roots(want: &[String]) -> Option<Arc<RenderImage>> {
             if !named {
                 continue;
             }
-            if let Some(exe) = exe_named(&p, want)
+            if let Some(exe) = exe_named_deep(&p, want, 2)
                 && let Some(icon) = for_path(&exe)
             {
                 return Some(icon);
@@ -185,6 +185,7 @@ fn stems_for(title: &str) -> Vec<String> {
         ("mozillafirefox", &["firefox"]),
         ("yandexbrowser", &["browser", "yandex"]),
         ("operagx", &["opera"]),
+        ("google", &["googledrivefs", "chrome"]),
     ];
     for (k, al) in ALIASES {
         if t == *k {
@@ -234,6 +235,30 @@ fn exe_named(around: &Path, want: &[String]) -> Option<PathBuf> {
                     return Some(e);
                 }
             }
+        }
+    }
+    None
+}
+
+/// An exe named like the app inside `around`, looking `depth` folder levels down as well: Google's
+/// programs sit in `Program Files\\Google\\Drive File Stream\\<version>\\GoogleDriveFS.exe`.
+fn exe_named_deep(around: &Path, want: &[String], depth: usize) -> Option<PathBuf> {
+    if let Some(e) = exe_named(around, want) {
+        return Some(e);
+    }
+    if depth == 0 {
+        return None;
+    }
+    let Ok(rd) = std::fs::read_dir(around) else { return None };
+    let mut subs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    if subs.len() > 16 {
+        return None; // too many to be a program folder, and slow on a big tree
+    }
+    subs.sort();
+    subs.reverse();
+    for p in subs {
+        if let Some(e) = exe_named_deep(&p, want, depth - 1) {
+            return Some(e);
         }
     }
     None
@@ -370,7 +395,7 @@ fn icon_bitmap(_path: &Path) -> Option<(u32, u32, Vec<u8>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::program_of;
+    use super::{exe_named_deep, norm, program_of, stems_for};
     use std::path::PathBuf;
 
     #[test]
@@ -380,4 +405,27 @@ mod tests {
         assert_eq!(program_of("C:\\Tools\\run.exe"), PathBuf::from("C:\\Tools\\run.exe"));
         assert_eq!(program_of("rundll32.exe shell32.dll,StartupTask"), PathBuf::from("rundll32.exe"));
     }
+
+    #[test]
+    fn google_answers_to_chrome_and_drive_file_streams_exe() {
+        // the DriveFS webview cache is titled "Google": its exe is GoogleDriveFS.exe, two folders
+        // and a version down from the Google program folder
+        let want = stems_for("Google");
+        assert!(want.contains(&"google".to_string()));
+        assert!(want.contains(&"googledrivefs".to_string()));
+        assert!(want.contains(&"chrome".to_string()));
+        // Microsoft Edge's exe is msedge.exe, Visual Studio Code's is Code.exe
+        assert!(stems_for("Microsoft Edge").contains(&norm("msedge")));
+        assert!(stems_for("Visual Studio Code").contains(&norm("Code")));
+
+        let root = std::env::temp_dir().join(format!("rustysweep-icons-{}", std::process::id()));
+        let deep = root.join("Google").join("Drive File Stream").join("135.0.1.0");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("GoogleDriveFS.exe"), b"not a real exe").unwrap();
+        std::fs::write(root.join("Google").join("uninstall.exe"), b"x").unwrap();
+        let found = exe_named_deep(&root.join("Google"), &want, 2).expect("the DriveFS exe two folders down");
+        assert_eq!(found.file_stem().unwrap().to_string_lossy(), "GoogleDriveFS");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
+

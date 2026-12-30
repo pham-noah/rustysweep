@@ -58,7 +58,7 @@ impl Sweep {
         for (idx, e) in entries.into_iter().enumerate() {
             let id = startup::id_of(&e);
             let editable = e.source.editable();
-            let preview = app_tile(&e.name, self.startup_icons.get(&e.command).cloned(), 34.0 * z, p);
+            let preview = app_tile(&e.name, self.startup_icons.get(&e.command).cloned(), None, 34.0 * z, p);
             let mut row = h_flex()
                 .w_full()
                 .items_center()
