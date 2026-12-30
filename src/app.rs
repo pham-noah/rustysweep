@@ -291,32 +291,13 @@ pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
 
 /// Writes or removes the HKCU Run value that starts RustySweep when Noah signs in.
 pub fn set_autostart(on: bool) {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Registry::{
-            HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
-        };
-        let Ok(exe) = std::env::current_exe() else { return };
-        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-        let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-        let name = wide("RustySweep");
-        unsafe {
-            let mut key = std::ptr::null_mut();
-            if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_SET_VALUE, &mut key) != 0 {
-                return;
-            }
-            if on {
-                let quoted = format!("\"{}\"", exe.display());
-                let data = wide(&quoted);
-                RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, data.as_ptr() as *const u8, (data.len() * 2) as u32);
-            } else {
-                RegDeleteValueW(key, name.as_ptr());
-            }
-            RegCloseKey(key);
+    if on {
+        if let Ok(exe) = std::env::current_exe() {
+            rs_core::autostart::enable(&exe);
         }
+    } else {
+        rs_core::autostart::disable();
     }
-    #[cfg(not(windows))]
-    let _ = on;
 }
 
 
@@ -795,16 +776,25 @@ impl Sweep {
         .detach();
         // coming back to the window after closing a browser is the moment to look again
         cx.observe_window_activation(window, |this, _window, cx| this.rescan_if_something_closed(cx)).detach();
-        // an add-on update unpacks each version in its own folder, so a weekly clean left on
-        // before the update still names the old copy: point it at this one, off the window thread
-        if this.scheduled {
+        // an add-on update unpacks each version in its own folder, so a weekly clean or
+        // "Start with Windows" left on before the update still names the old copy: point both at
+        // this one, off the window thread
+        if this.scheduled || this.settings.autostart {
             let exe = std::env::current_exe().ok();
             let (sd, sh) = schedule_time(&this.settings);
+            let scheduled = this.scheduled;
+            let autostart = this.settings.autostart;
             cx.spawn(async move |this, cx| {
                 let Some(exe) = exe else { return };
                 let (result, now) = cx
                     .background_executor()
                     .spawn(async move {
+                        if autostart {
+                            rs_core::autostart::refresh(&exe);
+                        }
+                        if !scheduled {
+                            return (Ok(false), false);
+                        }
                         let result = schedule::refresh_at(&exe, sd, sh);
                         (result, schedule::installed())
                     })

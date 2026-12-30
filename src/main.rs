@@ -124,8 +124,8 @@ fn print_help() {
                                (--depth N limits the printed tree, default 2; --json for scripts)
                                and status prints whether it is on
   rustysweep --version         print the version
-  rustysweep --uninstall       remove RustySweep's settings, log and weekly task (nothing else
-                               was changed)",
+  rustysweep --uninstall       remove RustySweep's settings, log, weekly task and Start with
+                               Windows entry (nothing else was changed)",
         rs_core::VERSION
     );
 }
@@ -133,8 +133,9 @@ fn print_help() {
 /// `--budget N` in seconds, else [`SCAN_BUDGET`].
 /// `--usage-mft <folder> <out>`: the administrator fast scan. Reads the volume's Master File
 /// Table (needs an administrator; Windows grants it through the UAC prompt the window raises)
-/// and writes the folder tree to `out`. Exit 0 on success, 3 when the fast path is unavailable
-/// so the caller falls back to the ordinary walk. Read-only: nothing is written to the volume.
+/// and writes the folder tree to `out`, a file the window already created and keeps open. Exit 0
+/// on success, 3 when the fast path is unavailable or `out` is not an ordinary file, so the
+/// caller falls back to the ordinary walk. Read-only: nothing is written to the volume.
 fn run_usage_mft(root: &str, out: &str, budget: Duration) -> i32 {
     let root = std::path::PathBuf::from(root);
     if out.is_empty() {
@@ -241,9 +242,10 @@ fn budget_from(args: &[String]) -> Duration {
 fn uninstall() {
     let env = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty());
     // Settings live in %APPDATA%\rustysweep and the log in %LOCALAPPDATA%\rustysweep. Those are the
-    // only places RustySweep writes besides the caches the user asked it to clean and, when it was
-    // switched on, the weekly clean task.
+    // only places RustySweep writes besides the caches the user asked it to clean and, when they
+    // were switched on, the weekly clean task and the Start with Windows entry.
     let _ = rs_core::schedule::disable();
+    rs_core::autostart::disable();
     if let Some(d) = env("APPDATA") {
         let _ = std::fs::remove_dir_all(d.join(rs_core::ID));
     }

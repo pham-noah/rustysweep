@@ -214,10 +214,13 @@ choice is remembered in `%APPDATA%\rustysweep\settings.json` until **Clean it ag
 RustySweep is listed in rustyfiles' add-on store (Settings › Add-ons): one click installs it, one
 click removes it. Installed that way it is `rustysweep.exe` with its settings in
 `%APPDATA%\rustysweep` and its clean log and `ui.log` in `%LOCALAPPDATA%\rustysweep`;
-`--uninstall` removes both folders. It adds nothing to startup, asks for no administrator rights
-and sends nothing over the network; besides its own folders, the caches you asked it to clean, the
-on/off stamps you set on a startup entry yourself and, when you turn the weekly clean on, one
-Task Scheduler task, it leaves nothing behind.
+`--uninstall` removes both folders and anything it turned on itself (the weekly clean task and
+the Start with Windows entry). Start with Windows is off unless you turn it on in Settings, and
+the window points its entry at the current copy after an update. It asks for administrator rights
+only for the two fast scans you switch on, and sends nothing over the network; besides its own
+folders, the caches you asked it to clean, the on/off stamps you set on a startup entry yourself
+and, when switched on, the Start with Windows entry and one Task Scheduler task, it leaves
+nothing behind.
 
 The window follows rustyfiles' look: `look.json` (two folders above the program, or `RUSTYFILES_LOOK`)
 is read at start and watched while the window is open, so a theme, accent, colour, font, text size,

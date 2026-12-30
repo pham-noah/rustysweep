@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6 - 2026-12-30
+
+- `--uninstall` removes the Start with Windows entry (the `RustySweep` value under `HKCU\...\Run`) along with the settings, log and weekly clean task.
+- Start with Windows follows an add-on update: when the window opens it points the Run value at the current copy, the same way the weekly clean task is refreshed.
+- The administrator fast scan (Usage and Faster Disk scans) writes its result to a file the window creates itself and holds open with no delete sharing, and the raised helper refuses anything that is not an ordinary file, so a link planted in the temp folder is never followed.
+
 ## 0.1.5 - 2026-12-30
 
 ### Look and feel

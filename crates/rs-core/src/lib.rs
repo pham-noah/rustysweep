@@ -1,6 +1,7 @@
 //! RustySweep's logic, with no window in it. Everything here is read-only or cleans only what it
 //! was handed: a list of cache folders that `discover` found by their layout and `safety` agreed to.
 
+pub mod autostart;
 pub mod clean;
 pub mod discover;
 pub mod large;

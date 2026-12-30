@@ -1449,50 +1449,69 @@ fn plausible(drive: &usage::Drive, tree: &usage::Usage) -> bool {
 }
 
 /// Asks Windows for administrator permission (a UAC prompt) and runs `rustysweep --usage-mft`
-/// raised, which reads the volume's file table and writes the tree to a temp file this reads
-/// back. `None` when the person says no, the helper fails, or it is not Windows; the caller
-/// then walks normally. Nothing but reading happens to the drive; the one file written is ours.
+/// raised, which reads the volume's file table and writes the tree to a file the window made
+/// and reads back. The window creates that file itself and holds it open without delete sharing,
+/// so no other program of the account can put a link in its place; the raised helper refuses
+/// anything that is not an ordinary file. `None` when the person says no, the helper fails, or
+/// it is not Windows; the caller then walks normally. Nothing but reading happens to the drive;
+/// the one file written is ours.
 #[cfg(windows)]
 pub(in crate::app) fn elevated_usage(root: &std::path::Path, budget: std::time::Duration) -> Option<usage::Usage> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+    use std::io::{Read as _, Seek as _};
     use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
     use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
     use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let exe = std::env::current_exe().ok()?;
-    let out = std::env::temp_dir()
-        .join(format!("rustysweep-mft-{}-{}.bin", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_file(&out);
-    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
-    let file: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let params: Vec<u16> = format!("--usage-mft \"{}\" \"{}\" --budget {}", root.display(), out.display(), budget.as_secs())
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOCLOSEPROCESS;
-    info.lpVerb = verb.as_ptr();
-    info.lpFile = file.as_ptr();
-    info.lpParameters = params.as_ptr();
-    info.nShow = SW_HIDE;
-    let ok = unsafe { ShellExecuteExW(&mut info) };
-    if ok == 0 || info.hProcess.is_null() {
-        let _ = std::fs::remove_file(&out);
-        return None;
-    }
-    unsafe {
-        WaitForSingleObject(info.hProcess, INFINITE);
-        let mut code = 1u32;
-        GetExitCodeProcess(info.hProcess, &mut code);
-        CloseHandle(info.hProcess);
-        if code != 0 {
-            let _ = std::fs::remove_file(&out);
+    let tag = RandomState::new().build_hasher().finish();
+    let out = std::env::temp_dir().join(format!("rustysweep-mft-{}-{}-{tag:016x}.bin", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&out)
+        .ok()?;
+    let tree = (|| -> Option<usage::Usage> {
+        let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+        let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let params: Vec<u16> = format!("--usage-mft \"{}\" \"{}\" --budget {}", root.display(), out.display(), budget.as_secs())
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = exe_w.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok == 0 || info.hProcess.is_null() {
             return None;
         }
-    }
-    let tree = usage::read_tree(&out);
+        unsafe {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            let mut code = 1u32;
+            GetExitCodeProcess(info.hProcess, &mut code);
+            CloseHandle(info.hProcess);
+            if code != 0 {
+                return None;
+            }
+        }
+        let mut bytes = Vec::new();
+        let mut reader = &file;
+        reader.seek(std::io::SeekFrom::Start(0)).ok()?;
+        reader.read_to_end(&mut bytes).ok()?;
+        usage::decode_tree(&bytes)
+    })();
+    drop(file);
     let _ = std::fs::remove_file(&out);
     tree
 }

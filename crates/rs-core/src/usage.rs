@@ -562,16 +562,47 @@ pub fn checkpoint(root: &Path) -> Option<Checkpoint> {
     crate::usn::query(&volume).map(|j| Checkpoint { journal_id: j.id, next_usn: j.next })
 }
 
-/// Writes a finished tree to `path`, for the elevated fast scan to hand back to the window.
+/// Writes the tree to a file the window already created, for the elevated fast scan to hand back
+/// to the window. The file must exist and be an ordinary file (not a folder, not a link or other
+/// reparse point): the scan only writes where the window made the file, so a link planted in the
+/// temp folder is never followed.
 pub fn write_tree(path: &Path, root: &Path, usage: &Usage) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if !is_ordinary_file(path) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the output file is not an ordinary file"));
+    }
     let volume = crate::usn::volume_of(root);
-    std::fs::write(path, usage.encode(&volume, None))
+    let bytes = usage.encode(&volume, None);
+    let mut file = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
+    file.write_all(&bytes)
+}
+
+/// True for a plain file already on disk: not a folder, not a link or another reparse point.
+fn is_ordinary_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        // FILE_ATTRIBUTE_REPARSE_POINT: a symlink, junction or cloud placeholder is refused
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Reads a tree written by `write_tree`.
 pub fn read_tree(path: &Path) -> Option<Usage> {
     let bytes = std::fs::read(path).ok()?;
-    let (_, _, usage) = Usage::decode(&bytes)?;
+    decode_tree(&bytes)
+}
+
+/// Reads a tree from the bytes already read back (the window keeps the output file open itself).
+pub fn decode_tree(bytes: &[u8]) -> Option<Usage> {
+    let (_, _, usage) = Usage::decode(bytes)?;
     Some(usage)
 }
 
@@ -706,5 +737,26 @@ mod tests {
         assert_eq!(last.bytes_of("users"), Some(300));
         assert_eq!(last.bytes_of("WINDOWS"), Some(200));
         assert_eq!(last.bytes_of("Program Files"), None);
+    }
+
+    #[test]
+    fn the_tree_writer_accepts_only_an_ordinary_file_the_caller_made() {
+        let dir = std::env::temp_dir().join(format!("rustysweep-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = Usage::settle(vec![node(usize::MAX, "C:\\", &[]), node(0, "Users", &[("txt", 10)])], true);
+
+        let missing = dir.join("not-created.bin");
+        assert!(write_tree(&missing, &dir, &u).is_err());
+        assert!(!missing.exists(), "the writer must never create the file itself");
+
+        assert!(write_tree(&dir, &dir, &u).is_err(), "a folder is refused");
+
+        let out = dir.join("tree.bin");
+        std::fs::write(&out, b"old contents").unwrap();
+        write_tree(&out, &dir, &u).expect("an ordinary file the caller made is accepted");
+        let back = decode_tree(&std::fs::read(&out).unwrap()).expect("reads back");
+        assert_eq!(back.nodes.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
