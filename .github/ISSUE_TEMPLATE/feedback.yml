@@ -1,0 +1,21 @@
+name: Feedback
+description: An idea, a missing cache, or anything else you want to say
+labels: ["feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Settings > Help and feedback has a **Send feedback** button: it copies the diagnostics block to your clipboard and opens this page with the block filled in.
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Your feedback
+      description: What you like, what is missing, what could be plainer.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics (optional)
+      description: The block the Send feedback button put on your clipboard.
+      render: text

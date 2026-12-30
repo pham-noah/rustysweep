@@ -4,6 +4,7 @@
 pub mod autostart;
 pub mod clean;
 pub mod discover;
+pub mod feedback;
 pub mod large;
 pub mod log;
 pub mod mem;

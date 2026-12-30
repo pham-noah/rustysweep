@@ -527,6 +527,37 @@ impl Sweep {
                 );
         }
 
+        // help and feedback: the report is copied to the clipboard and the issue page opens in
+        // the browser, where the person can read and edit it before posting
+        card = card.child(div().w_full().h(px(1.0)).bg(p.border));
+        {
+            let bug = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_feedback(true, cx));
+            let idea = cx.listener(|this, _: &ClickEvent, _w, cx| this.open_feedback(false, cx));
+            let mut row = v_flex().w_full().gap(px(6.0 * z)).child(
+                div().text_size(px(10.5 * z)).text_color(p.text_tertiary).child(t("Help and feedback", "Yardım ve geri bildirim", "Hilfe und Feedback", "Ayuda y sugerencias", "도움말 및 의견")),
+            );
+            row = row.child(
+                v_flex().gap(px(1.0 * z))
+                    .child(div().text_size(px(12.5 * z)).text_color(p.text).child(t("Found a bug or have an idea?", "Bir hata mı buldunuz ya da bir fikriniz mi var?", "Fehler gefunden oder eine Idee?", "¿Encontraste un error o tienes una idea?", "버그를 찾았거나 아이디어가 있나요?")))
+                    .child(div().text_size(px(11.0 * z)).text_color(p.text_secondary).child(t(
+                        "A bug report carries the version, Windows build, settings and the last log lines, with your folder name taken out. The block is copied to your clipboard and the GitHub issue page opens in your browser.",
+                        "Hata bildirimi sürümü, Windows derlemesini, ayarları ve son günlük satırlarını taşır; klasör adınız çıkarılır. Bilgiler panonuza kopyalanır ve GitHub sorun sayfası tarayıcınızda açılır.",
+                        "Ein Fehlerbericht enthält Version, Windows-Build, Einstellungen und die letzten Logzeilen, ohne Ihren Ordnernamen. Der Block kommt in die Zwischenablage und die GitHub-Seite öffnet sich im Browser.",
+                        "Un informe incluye la versión, la compilación de Windows, los ajustes y las últimas líneas del registro, sin el nombre de tu carpeta. El bloque se copia al portapapeles y la página de GitHub se abre en tu navegador.",
+                        "문제 신고에는 버전, Windows 빌드, 설정, 최근 로그 줄이 담기며 폴더 이름은 빠져요. 내용은 클립보드에 복사되고 GitHub 문제 페이지가 브라우저에서 열려요.",
+                    ))),
+            );
+            row = row.child(
+                h_flex().items_center().gap(px(8.0 * z)).flex_wrap()
+                    .child(button("rs-report-bug", t("Report a bug", "Hata bildir", "Fehler melden", "Informar de un error", "버그 신고"), Btn::Quiet, None, true, z, p, bug))
+                    .child(button("rs-send-feedback", t("Send feedback", "Geri bildirim gönder", "Feedback senden", "Enviar sugerencia", "의견 보내기"), Btn::Quiet, None, true, z, p, idea)),
+            );
+            if let Some(note) = &self.feedback_note {
+                row = row.child(div().text_size(px(11.0 * z)).text_color(p.accent).child(note.clone()));
+            }
+            card = card.child(row);
+        }
+
         // data: never-clean list, history, defaults
         card = card.child(div().w_full().h(px(1.0)).bg(p.border));
         {

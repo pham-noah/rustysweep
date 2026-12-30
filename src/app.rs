@@ -215,6 +215,8 @@ pub struct Sweep {
     update_found: Option<String>,
     /// Where the last Usage CSV export went.
     export_note: Option<String>,
+    /// What the last feedback or bug-report button did, shown under the buttons.
+    feedback_note: Option<String>,
     /// The update log shown once after the app is updated, or from Settings.
     whats_new: Option<String>,
 }
@@ -300,6 +302,51 @@ pub fn set_autostart(on: bool) {
     }
 }
 
+
+/// The diagnostics block for a bug report or feedback post: version, Windows build, settings and
+/// the ends of the two logs, with the account folder replaced by `%USERPROFILE%`.
+pub fn feedback_report(settings: &Settings, scheduled: bool) -> String {
+    let log = log_path();
+    let home = std::env::var("USERPROFILE").ok();
+    let clean = rs_core::feedback::log_tail(&log, 30, home.as_deref());
+    let ui = rs_core::feedback::log_tail(&log.with_file_name("ui.log"), 20, home.as_deref());
+    rs_core::feedback::diagnostics(rs_core::VERSION, look::windows_build(), settings, scheduled, &clean, &ui, home.as_deref())
+}
+
+impl Sweep {
+    /// Copies the diagnostics block and opens the GitHub new-issue page (bug report or feedback)
+    /// with the block pre-filled. Nothing is posted by the program: the person edits and submits
+    /// the page in their own browser.
+    pub(in crate::app) fn open_feedback(&mut self, bug: bool, cx: &mut Context<Self>) {
+        let report = feedback_report(&self.settings, self.scheduled);
+        cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
+        let (label, title, body) = if bug {
+            (
+                rs_core::feedback::BUG_LABEL,
+                "RustySweep bug report",
+                format!("What happened:\n\n\nWhat I was doing:\n\n\n---\n{report}"),
+            )
+        } else {
+            (
+                rs_core::feedback::FEEDBACK_LABEL,
+                "RustySweep feedback",
+                format!("My feedback:\n\n\n---\n{report}"),
+            )
+        };
+        cx.open_url(&rs_core::feedback::issue_url(label, title, &body));
+        self.feedback_note = Some(
+            t(
+                "The diagnostics are on your clipboard and the GitHub issue page is open in your browser.",
+                "Teşhis bilgileri panoya kopyalandı ve GitHub sorun sayfası tarayıcınızda açıldı.",
+                "Die Diagnosedaten liegen in der Zwischenablage und die GitHub-Seite ist im Browser offen.",
+                "Los datos de diagnóstico están en el portapapeles y la página de GitHub se abrió en tu navegador.",
+                "진단 정보가 클립보드에 복사되었고 GitHub 문제 페이지가 브라우저에서 열렸어요.",
+            )
+            .to_string(),
+        );
+        cx.notify();
+    }
+}
 
 /// Chosen day (1 Mon .. 7 Sun) and hour for the weekly clean, defaults Sunday noon.
 pub fn schedule_time(s: &rs_core::settings::Settings) -> (u8, u8) {
@@ -748,6 +795,7 @@ impl Sweep {
             usage_filter_focus: cx.focus_handle(),
             update_found: None,
             export_note: None,
+            feedback_note: None,
             whats_new: None,
         };
         let prev = this.settings.last_version.clone();

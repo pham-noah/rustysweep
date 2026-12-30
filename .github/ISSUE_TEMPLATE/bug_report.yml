@@ -1,0 +1,31 @@
+name: Bug report
+description: Something did not work or crashed
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Settings > Help and feedback has a **Report a bug** button: it copies the diagnostics block to your clipboard and opens this page with the block filled in. Paste it below if you copied it somewhere else.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what the window showed.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did before it
+      description: The page you were on, the buttons you clicked, anything unusual about the folder or drive.
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: The block the Report a bug button put on your clipboard (version, Windows build, settings, last log lines).
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: RustySweep version
+      placeholder: e.g. 0.1.6

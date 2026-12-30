@@ -2,6 +2,7 @@
 
 ## 0.1.6 - 2026-12-30
 
+- Settings gains a Help and feedback section: Report a bug and Send feedback copy a diagnostics block (version, Windows build, settings, last log lines with your folder name taken out) to the clipboard and open a GitHub issue page with it filled in. Nothing is posted by the program; the page opens in your browser where you can read and edit it. Issue templates for bug reports and feedback live in `.github/ISSUE_TEMPLATE`.
 - `--uninstall` removes the Start with Windows entry (the `RustySweep` value under `HKCU\...\Run`) along with the settings, log and weekly clean task.
 - Start with Windows follows an add-on update: when the window opens it points the Run value at the current copy, the same way the weekly clean task is refreshed.
 - The administrator fast scan (Usage and Faster Disk scans) writes its result to a file the window creates itself and holds open with no delete sharing, and the raised helper refuses anything that is not an ordinary file, so a link planted in the temp folder is never followed.

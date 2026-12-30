@@ -209,6 +209,16 @@ choice is remembered in `%APPDATA%\rustysweep\settings.json` until **Clean it ag
 - A cache you marked **Never clean this** is never counted and never handed to the cleaner, whatever
   else is ticked.
 
+## Feedback and bug reports
+
+Settings has a **Help and feedback** section with two buttons. **Report a bug** and **Send
+feedback** both put a diagnostics block on the clipboard (RustySweep version, Windows build, the
+settings that change behaviour, and the last lines of `clean.log` and `ui.log` with your folder
+name replaced by `%USERPROFILE%`) and open the GitHub new-issue page with the block filled in.
+Nothing is posted by RustySweep itself: the page opens in your browser and you can read and edit
+it before submitting. The repository keeps bug report and feedback issue templates under
+`.github/ISSUE_TEMPLATE`.
+
 ## As a rustyfiles add-on
 
 RustySweep is listed in rustyfiles' add-on store (Settings › Add-ons): one click installs it, one
