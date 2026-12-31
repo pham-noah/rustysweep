@@ -301,6 +301,37 @@ pub fn cleaning_files(done: u64, total: u64) -> String {
     }
 }
 
+/// `13 of 79 caches counted so far`: how far the Disk scan that is running has come.
+pub fn scanning_caches(done: usize, total: usize) -> String {
+    let a = commas(done as u64);
+    let b = commas(total as u64);
+    match (lang(), total) {
+        (Lang::En, 1) => format!("{a} of 1 cache counted so far"),
+        (Lang::En, _) => format!("{a} of {b} caches counted so far"),
+        (Lang::Tr, _) => format!("{b} önbellekten {a} tanesi sayıldı"),
+        (Lang::De, 1) => format!("{a} von 1 Cache gezählt"),
+        (Lang::De, _) => format!("{a} von {b} Caches gezählt"),
+        (Lang::Es, 1) => format!("{a} de 1 caché contada"),
+        (Lang::Es, _) => format!("{a} de {b} cachés contadas"),
+        (Lang::Ko, _) => format!("캐시 {b}개 중 {a}개 셈"),
+    }
+}
+
+/// `12,345 folders so far`: how far the Large files walk has come.
+pub fn scanning_folders(folders: u64) -> String {
+    let c = commas(folders);
+    match (lang(), folders) {
+        (Lang::En, 1) => "1 folder so far".to_string(),
+        (Lang::En, _) => format!("{c} folders so far"),
+        (Lang::Tr, _) => format!("şimdiye kadar {c} klasör"),
+        (Lang::De, 1) => "bisher 1 Ordner".to_string(),
+        (Lang::De, _) => format!("bisher {c} Ordner"),
+        (Lang::Es, 1) => "1 carpeta hasta ahora".to_string(),
+        (Lang::Es, _) => format!("{c} carpetas hasta ahora"),
+        (Lang::Ko, _) => format!("지금까지 폴더 {c}개"),
+    }
+}
+
 /// The mark on a program that has asked for `Up 1.2 GB` more since the page was opened.
 pub fn growth_chip(delta: &str) -> String {
     match lang() {
@@ -493,6 +524,34 @@ mod tests {
         assert_eq!(cleaning_files(1234, 56789), "1,234 de 56,789 archivos");
         set_language(Some("ko"));
         assert_eq!(cleaning_files(1234, 56789), "파일 56,789개 중 1,234개");
+        set_language(None);
+    }
+
+    #[test]
+    fn the_scanning_progress_sentences_keep_their_numbers_in_every_language() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        set_language(Some("en"));
+        assert_eq!(scanning_caches(13, 79), "13 of 79 caches counted so far");
+        assert_eq!(scanning_caches(1, 1), "1 of 1 cache counted so far");
+        assert_eq!(scanning_folders(1234), "1,234 folders so far");
+        assert_eq!(scanning_folders(1), "1 folder so far");
+        set_language(Some("tr"));
+        assert_eq!(scanning_caches(13, 79), "79 önbellekten 13 tanesi sayıldı");
+        assert_eq!(scanning_folders(1234), "şimdiye kadar 1.234 klasör");
+        set_language(Some("de"));
+        assert_eq!(scanning_caches(13, 79), "13 von 79 Caches gezählt");
+        assert_eq!(scanning_folders(1234), "bisher 1.234 Ordner");
+        set_language(Some("es"));
+        assert_eq!(scanning_caches(13, 79), "13 de 79 cachés contadas");
+        assert_eq!(scanning_folders(1234), "1,234 carpetas hasta ahora");
+        set_language(Some("ko"));
+        assert_eq!(scanning_caches(13, 79), "캐시 79개 중 13개 셈");
+        assert_eq!(scanning_folders(1234), "지금까지 폴더 1,234개");
+        for tag in ["tr", "de", "es", "ko"] {
+            set_language(Some(tag));
+            assert!(!scanning_caches(13, 79).starts_with("13 of"), "{tag}: still English");
+            assert!(!scanning_folders(1234).starts_with("1,234 folders"), "{tag}: still English");
+        }
         set_language(None);
     }
 

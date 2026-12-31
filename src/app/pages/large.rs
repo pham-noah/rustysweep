@@ -64,22 +64,45 @@ impl Sweep {
                     on_again,
                 )),
         );
-        let msg_box = |msg: String, wipe: bool| -> AnyElement {
-            let mut b = v_flex()
+        let msg_box = |msg: String| -> AnyElement {
+            v_flex()
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
                 .px(px(16.0 * z))
                 .py(px(12.0 * z))
                 .gap(px(8.0 * z))
-                .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg));
-            if wipe {
-                b = b.child(sweep_line(p));
-            }
-            b.into_any_element()
+                .child(div().text_size(px(13.0 * z)).text_color(p.text_secondary).child(msg))
+                .into_any_element()
         };
         let body: AnyElement = match &self.large {
-            None => msg_box(t("Looking for large files…", "Büyük dosyalar aranıyor…", "Große Dateien werden gesucht…", "Buscando archivos grandes…", "큰 파일을 찾고 있어요…").to_string(), true),
+            None => {
+                // the step, the folders read so far, and rows shaped like the list to come
+                let folders = self.large_folders.load(Ordering::Relaxed);
+                let mut box_ = v_flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .px(px(16.0 * z))
+                    .py(px(12.0 * z))
+                    .gap(px(8.0 * z))
+                    .child(
+                        div()
+                            .text_size(px(13.0 * z))
+                            .text_color(p.text_secondary)
+                            .child(t("Looking for large files…", "Büyük dosyalar aranıyor…", "Große Dateien werden gesucht…", "Buscando archivos grandes…", "큰 파일을 찾고 있어요…")),
+                    );
+                if folders > 0 {
+                    box_ = box_.child(
+                        div()
+                            .text_size(px(11.5 * z))
+                            .font_features(tnum())
+                            .text_color(p.text_tertiary)
+                            .child(i18n::scanning_folders(folders)),
+                    );
+                }
+                box_.child(v_flex().w_full().gap(px(4.0)).children(skeleton_rows(p, z, 6))).into_any_element()
+            }
             Some(r) if r.files.is_empty() => {
                 let msg = if r.partial {
                     t(
@@ -98,7 +121,7 @@ impl Sweep {
                         "내 폴더에 50MB 넘는 파일이 없어요.",
                     )
                 };
-                msg_box(msg.to_string(), false)
+                msg_box(msg.to_string())
             }
             Some(r) => {
                 let mut head = h_flex()

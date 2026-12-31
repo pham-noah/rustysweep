@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rs_core::clean;
@@ -1201,4 +1201,34 @@ fn a_cache_with_an_age_rule_is_walked_even_when_the_file_table_covers_it() {
     let found = report.found.iter().find(|x| x.item.id == "rule:example").unwrap();
     assert!(found.bytes <= 100 && found.files <= 2, "walked numbers: {} bytes, {} files", found.bytes, found.files);
     assert!(!items.is_empty());
+}
+
+#[test]
+fn the_scan_counts_the_caches_it_was_given_and_every_finished_one_once() {
+    let f = Fixture::new("progress");
+    brave_fixture(&f);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let n = items.len();
+    let progress = scan::ScanProgress::default();
+    let report = scan::scan_gated_tracked(items, BUDGET, Arc::new(NeverOpen), None, None, None, Some(&progress));
+    assert_eq!(progress.total_items.load(Ordering::Relaxed), n);
+    // the fixture is small enough for the whole scan to finish, so every item is counted, and
+    // the count agrees with the items that came back
+    assert!(!report.partial);
+    assert_eq!(progress.done_items.load(Ordering::Relaxed), n);
+    assert!(!report.found.is_empty());
+}
+
+#[test]
+fn the_large_file_walk_counts_folders_while_it_runs_and_ends_on_its_own_total() {
+    let f = Fixture::new("large-live");
+    f.put("Profile/a/one.bin", &[1u8; 2048]);
+    f.put("Profile/a/b/two.bin", &[2u8; 4096]);
+    let roots = f.roots();
+    let live = std::sync::atomic::AtomicU64::new(0);
+    let report = large::large_files_tracked(&roots, 1000, BUDGET, 10, Some(&live));
+    assert_eq!(live.load(std::sync::atomic::Ordering::Relaxed), report.folders);
+    assert!(report.folders >= 3, "home and the two folders under it: {}", report.folders);
+    assert_eq!(report.files.len(), 2);
 }

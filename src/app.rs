@@ -159,6 +159,13 @@ pub struct Sweep {
     /// How long the last finished scan took, for the "scanned in 3.6 s" note.
     scan_secs: Option<f32>,
     scan_done: Option<Instant>,
+    /// Live counts while a Disk scan runs: the caches the sizing half was handed and how many
+    /// of them are finished, written by the scan thread and read on each redraw.
+    scan_progress: Arc<scan::ScanProgress>,
+    /// Folders the Large files walk has opened so far, read while it runs.
+    large_folders: Arc<AtomicU64>,
+    /// The weekly clean switch is being written to Task Scheduler.
+    schedule_busy: bool,
     checked: HashSet<String>,
     /// false: the simple view (one button, no boxes). true: every item with its box.
     advanced: bool,
@@ -707,6 +714,38 @@ fn fade_page(p: Palette, id: &'static str, el: AnyElement) -> AnyElement {
     }
 }
 
+/// A placeholder row shaped like a list row (tile, name bar, size bar) that breathes while the
+/// real rows are not there yet, so a list that is still being read never shows a blank pane.
+fn skeleton_rows(p: Palette, z: f32, n: usize) -> Vec<AnyElement> {
+    (0..n)
+        .map(|i| {
+            let width = (190.0 - i as f32 * 22.0).max(70.0) * z;
+            let row = h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(10.0 * z))
+                .px(px(10.0 * z))
+                .py(px(7.0 * z))
+                .min_h(px(44.0 * z))
+                .rounded(px(8.0))
+                .bg(p.tile_bg)
+                .child(div().flex_none().size(px(26.0 * z)).rounded(px(7.0)).bg(Hsla { a: 0.11, ..p.text }))
+                .child(div().w(px(width)).h(px(9.0 * z)).rounded(px(4.0)).bg(Hsla { a: 0.14, ..p.text }))
+                .child(div().flex_1())
+                .child(div().w(px(58.0 * z)).h(px(9.0 * z)).rounded(px(4.0)).bg(Hsla { a: 0.11, ..p.text }));
+            if p.fx {
+                row.with_animation(("rs-skeleton", i), Animation::new(Duration::from_millis(900)).repeat(), move |el, d| {
+                    let breath = (d * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+                    el.opacity(0.55 + 0.35 * breath)
+                })
+                .into_any_element()
+            } else {
+                row.opacity(0.7).into_any_element()
+            }
+        })
+        .collect()
+}
+
 /// A bar of accent light that sweeps left to right forever, for work in progress.
 fn sweep_line(p: Palette) -> AnyElement {
     if !p.fx {
@@ -762,6 +801,9 @@ impl Sweep {
             scanning: false,
             scan_secs: None,
             scan_done: None,
+            scan_progress: Arc::new(scan::ScanProgress::default()),
+            large_folders: Arc::new(AtomicU64::new(0)),
+            schedule_busy: false,
             checked: HashSet::new(),
             advanced: false,
             confirming: false,
@@ -867,7 +909,27 @@ impl Sweep {
         self.scanning = true;
         self.confirming = false;
         self.error = None;
+        let progress = Arc::new(scan::ScanProgress::default());
+        self.scan_progress = progress.clone();
         cx.notify();
+        // repaint while the scan runs so the cache count moves as the caches finish
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                let Ok(still) = this.update(cx, |this, cx| {
+                    if this.scanning {
+                        cx.notify();
+                    }
+                    this.scanning
+                }) else {
+                    break;
+                };
+                if !still {
+                    break;
+                }
+            }
+        })
+        .detach();
         let admin_disk = self.settings.disk_admin;
         let log = log_path();
         cx.spawn(async move |this, cx| {
@@ -887,7 +949,7 @@ impl Sweep {
                     } else {
                         None
                     };
-                    let report = rs_core::sweep::sweep_with(&roots, &table, SCAN_BUDGET, Arc::new(RealProbe), &rs_core::cache::path_for(&roots), pre.as_ref());
+                    let report = rs_core::sweep::sweep_tracked(&roots, &table, SCAN_BUDGET, Arc::new(RealProbe), &rs_core::cache::path_for(&roots), pre.as_ref(), Some(progress.as_ref()));
                     let icons = crate::icons::for_found(&report.found);
                     let receipt = rs_core::log::load_receipt(&log);
                     Ok::<(scan::Report, f32, Option<Receipt>, HashMap<String, Arc<RenderImage>>), String>((report, started.elapsed().as_secs_f32(), receipt, icons))
@@ -1062,13 +1124,33 @@ impl Sweep {
         }
         self.large_busy = true;
         self.large = None;
+        let folders = Arc::new(AtomicU64::new(0));
+        self.large_folders = folders.clone();
         cx.notify();
+        // repaint while the walk runs so the folder count moves and the placeholder rows keep time
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                let Ok(still) = this.update(cx, |this, cx| {
+                    if this.large_busy {
+                        cx.notify();
+                    }
+                    this.large_busy
+                }) else {
+                    break;
+                };
+                if !still {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
                 .spawn(async move {
                     let roots = Roots::from_env();
-                    large::large_files(&roots, large::MIN_BYTES, large::BUDGET, large::MAX_ROWS)
+                    large::large_files_tracked(&roots, large::MIN_BYTES, large::BUDGET, large::MAX_ROWS, Some(folders.as_ref()))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -1080,22 +1162,26 @@ impl Sweep {
         .detach();
     }
 
-    /// Switches the weekly clean in Task Scheduler on or off, then reads back what is registered.
+    /// Flips the weekly clean switch on screen at once, then writes the change to Task Scheduler
+    /// off the window thread and settles on what Windows actually holds.
     fn toggle_schedule(&mut self, cx: &mut Context<Self>) {
+        if self.schedule_busy {
+            return;
+        }
+        let turn_on = !self.scheduled;
+        self.scheduled = turn_on;
+        self.write_schedule(turn_on, cx);
+    }
+
+    /// Registers or removes the weekly clean in Task Scheduler off the window thread. A refusal
+    /// puts the switch back to what Windows still has and says why.
+    fn write_schedule(&mut self, on: bool, cx: &mut Context<Self>) {
         self.schedule_error = None;
-        if self.scheduled {
-            if let Err(e) = schedule::disable() {
-                self.schedule_error = Some(e);
-            }
-        } else {
+        let exe = if on {
             match std::env::current_exe() {
-                Ok(exe) => {
-                    let (sd, sh) = schedule_time(&self.settings);
-                    if let Err(e) = schedule::enable_at(&exe, sd, sh) {
-                        self.schedule_error = Some(e);
-                    }
-                }
+                Ok(e) => Some(e),
                 Err(_) => {
+                    self.scheduled = !on;
                     self.schedule_error = Some(
                         t(
                             "Could not find where RustySweep is installed.",
@@ -1105,12 +1191,36 @@ impl Sweep {
                             "RustySweep이 어디에 설치됐는지 찾지 못했어요.",
                         )
                         .to_string(),
-                    )
+                    );
+                    cx.notify();
+                    return;
                 }
             }
-        }
-        self.scheduled = schedule::installed();
+        } else {
+            None
+        };
+        let (day, hour) = schedule_time(&self.settings);
+        self.schedule_busy = true;
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (result, now) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = match &exe {
+                        Some(path) => schedule::enable_at(path, day, hour),
+                        None => schedule::disable(),
+                    };
+                    (result, schedule::installed())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.schedule_busy = false;
+                this.scheduled = now;
+                this.schedule_error = result.err();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_startup(&mut self, cx: &mut Context<Self>) {
@@ -1632,6 +1742,14 @@ impl Sweep {
                 sp.into_any_element()
             });
         }
+        if self.schedule_busy {
+            row = row.child(
+                div()
+                    .text_size(px(11.5 * z))
+                    .text_color(p.text_tertiary)
+                    .child(t("Saving…", "Kaydediliyor…", "Speichern…", "Guardando…", "저장 중…")),
+            );
+        }
         if let Some(err) = &self.schedule_error {
             row = row.child(div().text_size(px(11.5 * z)).text_color(p.text_secondary).child(err.clone()));
         }
@@ -1665,6 +1783,15 @@ impl Sweep {
         });
 
         if self.scanning {
+            // name the wait and how many caches are done: the count starts once the search has
+            // found them and the sizes are being read
+            let total = self.scan_progress.total_items.load(Ordering::Relaxed);
+            let done = self.scan_progress.done_items.load(Ordering::Relaxed).min(total);
+            let line = if total > 0 {
+                i18n::scanning_caches(done, total)
+            } else {
+                t("Looking for caches that come back by themselves.", "Kendiliğinden geri gelen önbellekler aranıyor.", "Gesucht werden Caches, die von selbst wiederkommen.", "Buscando cachés que vuelven por sí solas.", "자동으로 다시 생성되는 캐시를 찾고 있어요.").to_string()
+            };
             return card
                 .child(
                     div()
@@ -1673,12 +1800,7 @@ impl Sweep {
                         .text_color(p.text)
                         .child(t("Scanning…", "Taranıyor…", "Wird gescannt…", "Analizando…", "스캔 중…")),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.5 * z))
-                        .text_color(p.text_secondary)
-                        .child(t("Looking for caches that come back by themselves.", "Kendiliğinden geri gelen önbellekler aranıyor.", "Gesucht werden Caches, die von selbst wiederkommen.", "Buscando cachés que vuelven por sí solas.", "자동으로 다시 생성되는 캐시를 찾고 있어요.")),
-                )
+                .child(div().text_size(px(12.5 * z)).font_features(tnum()).text_color(p.text_secondary).child(line))
                 .into_any_element();
         }
 
@@ -2261,8 +2383,13 @@ impl Sweep {
 
     fn list(&self, z: f32, view: Entity<Self>) -> AnyElement {
         let p = self.p;
-        if self.scan.is_none() {
+        if self.scan.is_none() && !self.scanning {
             return div().flex_1().into_any_element();
+        }
+        // first look at a machine: shaped placeholder rows in the card the list will take
+        if self.scan.is_none() {
+            let rows = skeleton_rows(p, z, 6);
+            return Self::list_card(p, z, rows);
         }
         let visible = self.visible();
         if visible.is_empty() {
@@ -2485,6 +2612,11 @@ impl Sweep {
             );
         }
 
+        Self::list_card(p, z, rows)
+    }
+
+    /// The card the rows sit in, shared by the real list and the placeholder rows.
+    fn list_card(p: Palette, z: f32, rows: Vec<AnyElement>) -> AnyElement {
         v_flex()
             .flex_1()
             .min_h(px(0.))
@@ -2536,15 +2668,11 @@ impl Sweep {
     /// Rewrites the weekly task at the chosen day and hour when it is on.
     pub(in crate::app) fn reschedule(&mut self, cx: &mut Context<Self>) {
         let _ = self.settings.save(&self.settings_path);
-        if self.scheduled
-            && let Ok(exe) = std::env::current_exe()
-        {
-            let (d, h) = schedule_time(&self.settings);
-            if let Err(e) = schedule::enable_at(&exe, d, h) {
-                self.schedule_error = Some(e);
-            }
+        if self.scheduled {
+            self.write_schedule(true, cx);
+        } else {
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Asks GitHub for the latest release tag, only when the switch is on, and never blocks the UI.

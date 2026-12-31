@@ -92,6 +92,15 @@ pub struct Report {
 /// `presize_key(folder)` -> (bytes under it, files under it).
 pub type Presized = HashMap<String, (u64, u64)>;
 
+/// How far the sizing half of a scan has come: how many items it was given and how many are
+/// finished (their folders all listed, or their numbers taken whole from the cache or the file
+/// table). The window reads this while the scan runs so the wait shows a count.
+#[derive(Default)]
+pub struct ScanProgress {
+    pub total_items: AtomicUsize,
+    pub done_items: AtomicUsize,
+}
+
 /// The key a folder gets in [`Presized`]: the same path however it was spelled, lower case with
 /// backslashes, as NTFS compares names.
 pub fn presize_key(dir: &Path) -> String {
@@ -263,7 +272,25 @@ pub fn scan_gated_pre(
     gate: Option<&Gate>,
     presized: Option<&Presized>,
 ) -> Report {
+    scan_gated_tracked(items, budget, probe, cache, gate, presized, None)
+}
+
+/// Like [`scan_gated_pre`], and keeps `progress` up to date while the folders are walked: the
+/// items handed to it, and the items whose numbers are complete.
+#[allow(clippy::too_many_arguments)] // the six inputs of the scan plus the counter it reports into
+pub fn scan_gated_tracked(
+    items: Vec<Item>,
+    budget: Duration,
+    probe: Arc<dyn OpenProbe>,
+    cache: Option<&mut SizeCache>,
+    gate: Option<&Gate>,
+    presized: Option<&Presized>,
+    progress: Option<&ScanProgress>,
+) -> Report {
     let deadline = Instant::now() + budget;
+    if let Some(p) = progress {
+        p.total_items.store(items.len(), Ordering::Relaxed);
+    }
     if items.is_empty() {
         return Report { found: Vec::new(), partial: false, cached_items: 0, walked_items: 0, discovery_cached: false, mft_items: 0 };
     }
@@ -387,6 +414,13 @@ pub fn scan_gated_pre(
             }
         }
     }
+    // items already whole from the cache or the file table count as finished before any folder
+    // is walked, so the progress starts from what the scan actually has to do
+    if let Some(p) = progress {
+        let whole = from_cache.iter().filter(|c| c.is_some()).count();
+        p.done_items.fetch_add(whole, Ordering::Relaxed);
+    }
+    let item_done: Vec<AtomicBool> = items.iter().map(|_| AtomicBool::new(false)).collect();
     let tops: Vec<Vec<Top>> = items
         .iter()
         .map(|it| {
@@ -409,7 +443,7 @@ pub fn scan_gated_pre(
 
     let partial_flag = AtomicBool::new(false);
     if !initial.is_empty() {
-        let wire = Wire { tops: &tops, filters: &filters, usn_ok: &usn_ok, frns: &frns };
+        let wire = Wire { tops: &tops, filters: &filters, usn_ok: &usn_ok, frns: &frns, progress, item_done: &item_done };
         let n = worker_count(initial.len());
         let shared = SharedQueue { queue: Mutex::new(Queue { jobs: initial.into(), active: 0, stop: false }), ready: Condvar::new() };
         std::thread::scope(|scope| {
@@ -543,20 +577,24 @@ struct BigQueue {
     stop: bool,
 }
 
-struct BigShared {
+struct BigShared<'a> {
     queue: Mutex<BigQueue>,
     ready: Condvar,
     files: Mutex<Vec<BigFile>>,
     folders: AtomicU64,
     partial: AtomicBool,
+    /// The same folder count written where a window can read it while the walk runs.
+    live: Option<&'a AtomicU64>,
 }
 
 /// The largest files of at least `min_bytes` under `dirs`, largest first, at most `limit`.
 /// The same work queue and the same bulk listing as the scan: a folder is listed once, sizes
 /// come back with the listing, and the subfolders go to the back of the queue, so the walk is
 /// breadth-first and a big file at the top of the folder is found before the deep trees.
-/// Links are never followed. `budget` caps the whole walk; `partial` says it ran out.
-pub(crate) fn big_files(dirs: &[PathBuf], min_bytes: u64, budget: Duration, limit: usize) -> BigReport {
+/// Links are never followed. `budget` caps the whole walk; `partial` says it ran out. With
+/// `live`, every folder the walk opens is added to it as it goes, so a page can show how far
+/// the walk has come while it runs.
+pub(crate) fn big_files(dirs: &[PathBuf], min_bytes: u64, budget: Duration, limit: usize, live: Option<&AtomicU64>) -> BigReport {
     let deadline = Instant::now() + budget;
     let initial: VecDeque<BigJob> = dirs.iter().map(|d| BigJob { dir: d.clone(), up: None }).collect();
     if initial.is_empty() {
@@ -568,6 +606,7 @@ pub(crate) fn big_files(dirs: &[PathBuf], min_bytes: u64, budget: Duration, limi
         files: Mutex::new(Vec::new()),
         folders: AtomicU64::new(0),
         partial: AtomicBool::new(false),
+        live,
     };
     let n = worker_count(usize::MAX);
     std::thread::scope(|scope| {
@@ -584,7 +623,7 @@ pub(crate) fn big_files(dirs: &[PathBuf], min_bytes: u64, budget: Duration, limi
     BigReport { files, partial: shared.partial.load(Ordering::Acquire), folders: shared.folders.load(Ordering::Acquire) }
 }
 
-fn big_walk(shared: &BigShared, min_bytes: u64, deadline: Instant) {
+fn big_walk(shared: &BigShared<'_>, min_bytes: u64, deadline: Instant) {
     let mut entries: Vec<Entry> = Vec::with_capacity(512);
     let mut big: Vec<BigFile> = Vec::new();
     loop {
@@ -615,6 +654,9 @@ fn big_walk(shared: &BigShared, min_bytes: u64, deadline: Instant) {
             return;
         }
         shared.folders.fetch_add(1, Ordering::Relaxed);
+        if let Some(live) = shared.live {
+            live.fetch_add(1, Ordering::Relaxed);
+        }
         entries.clear();
         big.clear();
         let mut kids: Vec<BigJob> = Vec::new();
@@ -1057,6 +1099,11 @@ struct Wire<'a> {
     /// Items whose folders are being collected for the cache.
     usn_ok: &'a [bool],
     frns: &'a [Mutex<Frns>],
+    /// Where finished items are counted, when the caller asked for progress.
+    progress: Option<&'a ScanProgress>,
+    /// Set once an item is counted, so two workers finishing the last folder of one item do not
+    /// count it twice.
+    item_done: &'a [AtomicBool],
 }
 
 struct SharedQueue {
@@ -1180,7 +1227,15 @@ fn walk(shared: &SharedQueue, wire: &Wire<'_>, partial: &AtomicBool, deadline: I
                 q.jobs.push_back(kid);
             }
         }
-        top.pending.fetch_sub(1, Ordering::AcqRel);
+        // the item is fully sized once every top folder of it has no work left; the swap makes
+        // sure two workers finishing the last folders of one item count it a single time
+        if top.pending.fetch_sub(1, Ordering::AcqRel) == 1
+            && let Some(p) = wire.progress
+            && wire.tops[job.item].iter().all(|t| t.pending.load(Ordering::Acquire) == 0)
+            && !wire.item_done[job.item].swap(true, Ordering::AcqRel)
+        {
+            p.done_items.fetch_add(1, Ordering::Relaxed);
+        }
         shared.ready.notify_all();
     }
 }

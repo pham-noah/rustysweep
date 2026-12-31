@@ -37,6 +37,20 @@ pub fn sweep_with(
     cache_path: &Path,
     presized: Option<&scan::Presized>,
 ) -> Report {
+    sweep_tracked(roots, table, budget, probe, cache_path, presized, None)
+}
+
+/// Like [`sweep_with`], and keeps `progress` up to date while the caches are sized (see
+/// [`scan::ScanProgress`]): the items the sizing half was given and how many are finished.
+pub fn sweep_tracked(
+    roots: &Roots,
+    table: &[Rule],
+    budget: Duration,
+    probe: Arc<dyn OpenProbe>,
+    cache_path: &Path,
+    presized: Option<&scan::Presized>,
+    progress: Option<&scan::ScanProgress>,
+) -> Report {
     let timing = std::env::var_os("RUSTYSWEEP_TIMING").is_some();
     if !cache::enabled() {
         let t0 = Instant::now();
@@ -44,7 +58,7 @@ pub fn sweep_with(
         if timing {
             eprintln!("discover: {} ms, {} items", t0.elapsed().as_millis(), items.len());
         }
-        return scan::scan_gated_pre(items, budget, probe, None, None, presized);
+        return scan::scan_gated_tracked(items, budget, probe, None, None, presized, progress);
     }
     let mut cache = SizeCache::load(cache_path);
     // every volume the roots name: whatever discovery or a rule may find lives on one of them
@@ -59,7 +73,7 @@ pub fn sweep_with(
     let gate = Gate::capture(Some(&cache), &volumes);
     let found = discover::discover_cached(roots, table, &gate, &mut cache);
     let t1 = Instant::now();
-    let mut report = scan::scan_gated_pre(found.items, budget, probe, Some(&mut cache), Some(&gate), presized);
+    let mut report = scan::scan_gated_tracked(found.items, budget, probe, Some(&mut cache), Some(&gate), presized, progress);
     if timing {
         eprintln!(
             "scan: {} ms, {} items, partial={}, items from cache={}, walked={}, from file table={}",

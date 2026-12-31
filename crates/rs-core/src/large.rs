@@ -36,7 +36,13 @@ pub struct Report {
 
 /// Walks `roots.user_profile` and returns the files of at least `min_bytes`, largest first.
 pub fn large_files(roots: &Roots, min_bytes: u64, budget: Duration, limit: usize) -> Report {
-    let r = scan::big_files(std::slice::from_ref(&roots.user_profile), min_bytes, budget, limit);
+    large_files_tracked(roots, min_bytes, budget, limit, None)
+}
+
+/// Like [`large_files`], and adds every folder the walk opens to `live` as it goes, so the page
+/// can say how far it has come while it runs.
+pub fn large_files_tracked(roots: &Roots, min_bytes: u64, budget: Duration, limit: usize, live: Option<&std::sync::atomic::AtomicU64>) -> Report {
+    let r = scan::big_files(std::slice::from_ref(&roots.user_profile), min_bytes, budget, limit, live);
     Report {
         files: r.files.into_iter().map(|f| LargeFile { path: f.path, bytes: f.bytes }).collect(),
         partial: r.partial,
