@@ -14,6 +14,10 @@ impl Sweep {
     /// Starts a read-only walk of `drive`, replacing whatever the Usage page showed before. An
     /// older walk that is still finishing can no longer write its result into the new view.
     pub(in crate::app) fn scan_usage(&mut self, drive: usage::Drive, cx: &mut Context<Self>) {
+        // the filter a walk replaces still counted as used, so keep it beside the box
+        if let Some(text) = self.usage.as_ref().map(|v| v.filter.trim().to_string()) {
+            self.remember_usage_filter(&text);
+        }
         self.usage_id += 1;
         let id = self.usage_id;
         let progress = Arc::new(usage::Progress::default());
@@ -92,7 +96,8 @@ impl Sweep {
     }
 
     /// The filter box in the Usage header: typing narrows the open folder's rows to the folders
-    /// whose name contains it. Click it to type; Esc or the × clears it.
+    /// whose name contains it. Click it to type; Esc or the × clears it. Filters that were used
+    /// before sit beside the box, so a search does not have to be typed again from memory.
     fn usage_filter_box(&self, z: f32, cx: &mut Context<Self>, window: &Window) -> AnyElement {
         let p = self.p;
         let text = self.usage.as_ref().map(|v| v.filter.clone()).unwrap_or_default();
@@ -102,31 +107,47 @@ impl Sweep {
             cx.notify();
         });
         let on_key = cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
-            let Some(v) = this.usage.as_mut() else { return };
             let key = ev.keystroke.key.as_str();
-            if key == "backspace" {
-                v.filter.pop();
-            } else if key == "escape" {
-                v.filter.clear();
-            } else if let Some(ch) = ev.keystroke.key_char.as_deref() {
-                let m = &ev.keystroke.modifiers;
-                if ch.is_empty() || m.control || m.platform || m.function {
-                    return;
+            let mut used: Option<String> = None;
+            let changed = {
+                let Some(v) = this.usage.as_mut() else { return };
+                if key == "backspace" {
+                    v.filter.pop();
+                    true
+                } else if key == "escape" {
+                    used = Some(v.filter.trim().to_string());
+                    v.filter.clear();
+                    true
+                } else if let Some(ch) = ev.keystroke.key_char.as_deref() {
+                    let m = &ev.keystroke.modifiers;
+                    if ch.is_empty() || m.control || m.platform || m.function {
+                        false
+                    } else {
+                        v.filter.push_str(ch);
+                        true
+                    }
+                } else {
+                    false
                 }
-                v.filter.push_str(ch);
-            } else {
+            };
+            if !changed {
                 return;
+            }
+            if let Some(t) = used {
+                this.remember_usage_filter(&t);
             }
             cx.notify();
         });
         let clear = cx.listener(|this, _: &ClickEvent, _w, cx| {
+            let text = this.usage.as_ref().map(|v| v.filter.trim().to_string()).unwrap_or_default();
+            this.remember_usage_filter(&text);
             if let Some(v) = this.usage.as_mut() {
                 v.filter.clear();
             }
             cx.notify();
         });
         let placeholder = t("Filter folders", "Klasör süz", "Ordner filtern", "Filtrar carpetas", "폴더 필터");
-        h_flex()
+        let box_ = h_flex()
             .id("rs-usage-filter")
             .track_focus(&self.usage_filter_focus)
             .w(px(168.0 * z))
@@ -164,8 +185,61 @@ impl Sweep {
                         .on_click(clear)
                         .child("×"),
                 )
-            })
-            .into_any_element()
+            });
+        // previous searches sit right under the box while it is empty or focused, at the point of
+        // typing; a click puts the word back in the box
+        let recents: Vec<String> = if (text.is_empty() || focused) && !self.settings.recent_filters.is_empty() {
+            self.settings.recent_filters.clone()
+        } else {
+            Vec::new()
+        };
+        let mut col = v_flex().items_end().gap(px(4.0 * z)).child(box_);
+        if !recents.is_empty() {
+            let mut chips = h_flex().items_center().gap(px(4.0 * z)).child(
+                div()
+                    .text_size(px(10.5 * z))
+                    .text_color(p.text_tertiary)
+                    .child(t("Recent", "Son", "Zuletzt", "Recientes", "최근")),
+            );
+            for (i, word) in recents.iter().enumerate() {
+                let word2 = word.clone();
+                let pick = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    if let Some(v) = this.usage.as_mut() {
+                        v.filter = word2.clone();
+                    }
+                    cx.notify();
+                });
+                chips = chips.child(
+                    div()
+                        .id(ElementId::Name(format!("rs-usage-recent-{i}").into()))
+                        .cursor_pointer()
+                        .px(px(6.0 * z))
+                        .py(px(2.0 * z))
+                        .rounded(px(6.0))
+                        .bg(p.tile_bg)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_size(px(10.5 * z))
+                        .text_color(p.text_secondary)
+                        .hover(|s| s.border_color(Hsla { a: 0.55, ..p.accent }).text_color(p.text))
+                        .on_click(pick)
+                        .child(word.clone()),
+                );
+            }
+            col = col.child(chips);
+        }
+        col.into_any_element()
+    }
+
+    /// Remembers a filter that was typed, so the next visit offers it beside the box.
+    fn remember_usage_filter(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        if self.settings.remember_filter(text) {
+            let _ = self.settings.save(&self.settings_path);
+        }
     }
 
     /// The Usage page: pick a fixed drive, watch the counters while it is read, then open the
@@ -551,6 +625,8 @@ impl Sweep {
                         None
                     };
                     let on = cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        let used = this.usage.as_ref().map(|v| v.filter.trim().to_string()).unwrap_or_default();
+                        this.remember_usage_filter(&used);
                         if let Some(v) = this.usage.as_mut() {
                             v.current = c;
                             v.hover = None;

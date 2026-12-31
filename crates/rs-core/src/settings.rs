@@ -43,6 +43,9 @@ pub struct Settings {
     pub update_check: bool,
     /// Version this profile last opened; a change shows the update log once.
     pub last_version: Option<String>,
+    /// Folder names typed into the Usage filter box before, newest first: shown beside the box
+    /// so a search that worked before is one click away.
+    pub recent_filters: Vec<String>,
 }
 
 impl Settings {
@@ -73,6 +76,22 @@ impl Settings {
     pub fn set_excluded(&mut self, id: &str, on: bool) -> bool {
         if on { self.excluded.insert(id.to_string()) } else { self.excluded.remove(id) }
     }
+
+    /// Remembers a folder filter the person typed, newest first, at most three, no duplicates
+    /// apart from case. Blank text is ignored; returns whether the list changed.
+    pub fn remember_filter(&mut self, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() {
+            return false;
+        }
+        if self.recent_filters.first().is_some_and(|f| f.eq_ignore_ascii_case(text)) {
+            return false;
+        }
+        self.recent_filters.retain(|f| !f.eq_ignore_ascii_case(text));
+        self.recent_filters.insert(0, text.to_string());
+        self.recent_filters.truncate(3);
+        true
+    }
 }
 
 /// The items a clean may touch: ticked, not running, and not set to never clean. The window's
@@ -84,4 +103,27 @@ pub fn cleanable(founds: &[Found], ticked: &HashSet<String>, settings: &Settings
         .filter(|f| f.running.is_none() && ticked.contains(&f.item.id) && !settings.is_excluded(&f.item.id))
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_filters_keep_the_last_three_newest_first_and_ignore_case_and_blanks() {
+        let mut s = Settings::default();
+        assert!(!s.remember_filter("   "));
+        assert!(s.remember_filter(" cache "));
+        assert!(s.remember_filter("Temp"));
+        assert!(!s.remember_filter("TEMP"), "same word in other case changes nothing");
+        assert!(s.remember_filter("logs"));
+        assert!(s.remember_filter("Steam"));
+        assert_eq!(s.recent_filters, vec!["Steam".to_string(), "logs".to_string(), "Temp".to_string()]);
+        // saved with the rest of the settings and read back whole
+        let path = std::env::temp_dir().join(format!("rustysweep-settings-{}.json", std::process::id()));
+        s.save(&path).unwrap();
+        let back = Settings::load(&path);
+        assert_eq!(back.recent_filters, s.recent_filters);
+        let _ = std::fs::remove_file(&path);
+    }
 }
