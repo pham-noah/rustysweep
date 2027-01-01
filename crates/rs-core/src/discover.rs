@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{DiscoveryRecord, SizeCache};
+use crate::leftover;
 use crate::rules::{self, Rule};
 use crate::scan;
 use crate::usn::{self, Gate};
-use crate::{Group, Roots, platform};
+use crate::{Group, Roots, platform, safety};
 
 /// The cache folders inside a Chromium profile (a browser profile, an Electron app's user data or
 /// the `Default` profile of a WebView2 folder).
@@ -214,6 +215,7 @@ fn derive_items(roots: &Roots, table: &[Rule], local: &Found, roaming: &Found, w
     launcher_items(roots, &mut items, watch);
     rule_items(roots, table, &mut items, watch);
     recycle_items(roots, &mut items, watch);
+    leftover_items(roots, &mut items, watch);
     items
 }
 
@@ -928,6 +930,29 @@ pub fn webview_display(raw: &str) -> String {
     let first = rest.split('.').next().unwrap_or(rest);
     let name = name_words(first);
     if name.is_empty() { "App".into() } else { name }
+}
+
+/// Leftover folders in AppData from apps that are no longer installed (#13). They are offered
+/// unticked and only seen by the scan when big enough (see `leftover::MIN_BYTES`).
+fn leftover_items(roots: &Roots, items: &mut Vec<Item>, _watch: &mut Watch) {
+    let installed = leftover::installed_names();
+    let now = std::time::SystemTime::now();
+    let dirs = leftover::candidates(roots, &installed, items, now);
+    for dir in dirs {
+        let name = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let local = dir.parent().is_some_and(|p| safety::norm(p) == safety::norm(&roots.local_app_data));
+        let root_tag = if local { "local" } else { "roaming" };
+        items.push(Item {
+            id: format!("leftover:{}", slug(&format!("{root_tag}-{name}"))),
+            title: name,
+            group: Group::Apps,
+            dirs: vec![dir],
+            checked: false,
+            markers: Vec::new(),
+            min_age_days: Some(leftover::MIN_AGE_DAYS),
+            keep: Vec::new(),
+        });
+    }
 }
 
 fn recycle_items(roots: &Roots, items: &mut Vec<Item>, watch: &mut Watch) {

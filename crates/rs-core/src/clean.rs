@@ -89,12 +89,15 @@ pub fn clean_with(found: &Found, roots: &Roots, probe: &dyn OpenProbe, mut log: 
 
     let is_rule = found.item.id.starts_with("rule:");
     let is_recycle = found.item.id.starts_with("recycle:");
+    let is_leftover = found.item.id.starts_with("leftover:");
     // Check every folder before touching any of them: one bad folder refuses the whole item.
     for d in &found.item.dirs {
         let checked = if is_rule {
             safety::check_rule_target(d, roots)
         } else if is_recycle {
             safety::check_recycle_target(d, roots)
+        } else if is_leftover {
+            safety::check_leftover_target(d, roots)
         } else {
             safety::check_layout_target(d, roots)
         };

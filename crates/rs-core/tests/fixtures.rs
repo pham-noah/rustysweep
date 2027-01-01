@@ -203,6 +203,92 @@ fn game_launcher_browser_caches_are_found_by_layout() {
 }
 
 #[test]
+fn leftover_folders_are_suggested_only_when_old_unused_and_not_installed() {
+    let f = Fixture::new("leftover");
+    f.put("LocalAppData/ObscureTool/old.dat", b"x");
+    backdate(&f.path("LocalAppData/ObscureTool/old.dat"), 95);
+    backdate(&f.path("LocalAppData/ObscureTool"), 95);
+    f.put("LocalAppData/FreshTool/now.dat", b"x");
+    f.put("LocalAppData/Packages/old.dat", b"x");
+    backdate(&f.path("LocalAppData/Packages/old.dat"), 95);
+    backdate(&f.path("LocalAppData/Packages"), 95);
+    f.put("LocalAppData/Contoso Viewer/old.dat", b"x");
+    backdate(&f.path("LocalAppData/Contoso Viewer/old.dat"), 95);
+    backdate(&f.path("LocalAppData/Contoso Viewer"), 95);
+    f.put("LocalAppData/CoveredApp/Sub/old.dat", b"x");
+    backdate(&f.path("LocalAppData/CoveredApp/Sub/old.dat"), 95);
+    backdate(&f.path("LocalAppData/CoveredApp/Sub"), 95);
+    backdate(&f.path("LocalAppData/CoveredApp"), 95);
+    let roots = f.roots();
+    let installed: std::collections::HashSet<String> = ["contoso".to_string()].into_iter().collect();
+    let covered = Item {
+        id: "rule:covered".into(),
+        title: "Covered".into(),
+        group: Group::Apps,
+        dirs: vec![f.path("LocalAppData/CoveredApp/Sub")],
+        checked: true,
+        markers: Vec::new(),
+        min_age_days: None,
+        keep: Vec::new(),
+    };
+    let now = std::time::SystemTime::now();
+    let got = rs_core::leftover::candidates(&roots, &installed, &[covered], now);
+    let names: Vec<String> = got.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert!(names.contains(&"ObscureTool".to_string()), "{names:?}");
+    assert!(!names.contains(&"FreshTool".to_string()), "{names:?}");
+    assert!(!names.contains(&"Packages".to_string()), "{names:?}");
+    assert!(!names.contains(&"Contoso Viewer".to_string()), "{names:?}");
+    assert!(!names.contains(&"CoveredApp".to_string()), "{names:?}");
+}
+
+#[test]
+fn an_old_leftover_folder_in_local_appdata_is_listed_unticked() {
+    let f = Fixture::new("leftover-discover");
+    f.put("LocalAppData/ObscureTool/old.dat", b"x");
+    backdate(&f.path("LocalAppData/ObscureTool/old.dat"), 95);
+    backdate(&f.path("LocalAppData/ObscureTool"), 95);
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let item = find(&items, "leftover:local-");
+    assert_eq!(item.id, "leftover:local-obscuretool");
+    assert_eq!(item.title, "ObscureTool");
+    assert_eq!(item.group, Group::Apps);
+    assert!(!item.checked);
+    assert_eq!(item.min_age_days, Some(90));
+}
+
+#[test]
+fn leftover_targets_must_sit_directly_under_an_appdata_root_and_not_be_forbidden() {
+    let f = Fixture::new("leftover-safety");
+    let roots = f.roots();
+    assert!(safety::check_leftover_target(&f.path("LocalAppData/ObscureTool"), &roots).is_ok());
+    assert!(safety::check_leftover_target(&f.path("LocalAppData/ObscureTool/local"), &roots).is_err());
+    assert!(safety::check_leftover_target(&f.path("LocalAppData/Microsoft/Something"), &roots).is_err());
+    assert!(safety::check_leftover_target(&f.path("LocalAppData/Local"), &roots).is_err());
+}
+
+#[test]
+fn scan_keeps_only_leftover_folders_of_at_least_fifty_megabytes() {
+    let f = Fixture::new("leftover-scan");
+    for (name, size) in [("OldSmallApp", 1024 * 1024u64), ("OldBigApp", 51 * 1024 * 1024)] {
+        let dir = f.path(&format!("LocalAppData/{name}"));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("data.bin");
+        fs::File::create(&file).unwrap().set_len(size).unwrap();
+        backdate(&file, 95);
+        backdate(&dir, 95);
+    }
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    assert!(items.iter().any(|i| i.id == "leftover:local-oldsmallapp"), "{:?}", items.iter().map(|i| &i.id).collect::<Vec<_>>());
+    assert!(items.iter().any(|i| i.id == "leftover:local-oldbigapp"));
+    let report = scan::scan(items, BUDGET, Arc::new(NeverOpen));
+    let ids: Vec<&str> = report.found.iter().map(|x| x.item.id.as_str()).collect();
+    assert!(ids.contains(&"leftover:local-oldbigapp"), "{ids:?}");
+    assert!(!ids.contains(&"leftover:local-oldsmallapp"), "{ids:?}");
+}
+
+#[test]
 fn firefox_profiles_are_found_and_a_held_parent_lock_means_it_is_running() {
     let f = Fixture::new("firefox");
     let prof_local = "LocalAppData/Mozilla/Firefox/Profiles/abc123.default-release";
@@ -540,7 +626,9 @@ fn backdate(path: &Path, days: u64) {
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, SetFileTime};
     const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
     let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain(std::iter::once(0)).collect();
-    let h = unsafe { CreateFileW(wide.as_ptr(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+    // directories need FILE_FLAG_BACKUP_SEMANTICS to be opened for their times
+    let flags: u32 = if path.is_dir() { 0x0200_0000 } else { 0 };
+    let h = unsafe { CreateFileW(wide.as_ptr(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(), OPEN_EXISTING, flags, std::ptr::null_mut()) };
     assert_ne!(h, windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE, "could not open {} to backdate it", path.display());
     let ft = |unix: u64| FILETIME { dwLowDateTime: (unix * 10_000_000) as u32, dwHighDateTime: ((unix * 10_000_000) >> 32) as u32 };
     let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 11_644_473_600;
@@ -552,7 +640,7 @@ fn backdate(path: &Path, days: u64) {
 
 #[cfg(not(windows))]
 fn backdate(path: &Path, days: u64) {
-    let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    let f = if path.is_dir() { fs::File::open(path).unwrap() } else { fs::OpenOptions::new().write(true).open(path).unwrap() };
     let when = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
     f.set_modified(when).unwrap();
 }

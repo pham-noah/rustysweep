@@ -519,6 +519,8 @@ pub fn scan_gated_tracked(
         }
         found.push(Found { item, dirs, bytes, files, running: running[i] });
     }
+    // leftover AppData folders are only listed when big enough to be worth a look (#13)
+    found.retain(|f| !f.item.id.starts_with("leftover:") || f.bytes >= crate::leftover::MIN_BYTES);
     let partial = partial_flag.load(Ordering::Acquire) || any_unfinished;
     let had_cache = cache.is_some();
     if let Some(c) = cache
@@ -1431,9 +1433,9 @@ fn list_dir(dir: &Path, out: &mut Vec<Entry>) {
 /// of a few files in its cache. `clean()` asks again right before deleting, because a program
 /// may have been opened after the scan.
 pub fn running_reason(item: &Item, probe: &dyn OpenProbe) -> Option<&'static str> {
-    // a rule (Temp, a package cache) or a Recycle Bin is not one program: a file open in it does
-    // not mean the rest is in use
-    if item.id.starts_with("rule:") || item.id.starts_with("recycle:") {
+    // a rule (Temp, a package cache), a Recycle Bin or a leftover AppData folder is not one
+    // program: a file open in it does not mean the rest is in use (#13)
+    if item.id.starts_with("rule:") || item.id.starts_with("recycle:") || item.id.starts_with("leftover:") {
         return None;
     }
     for m in &item.markers {

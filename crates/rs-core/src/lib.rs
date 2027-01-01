@@ -6,6 +6,7 @@ pub mod clean;
 pub mod discover;
 pub mod feedback;
 pub mod large;
+pub mod leftover;
 pub mod log;
 pub mod mem;
 pub mod mft;

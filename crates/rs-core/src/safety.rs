@@ -115,6 +115,22 @@ pub fn check_rule_target(dir: &Path, roots: &Roots) -> Result<(), String> {
     common(dir, roots)
 }
 
+/// Checks a leftover folder directly under `LocalAppData` or `AppData` (#13).
+pub fn check_leftover_target(dir: &Path, roots: &Roots) -> Result<(), String> {
+    let direct = dir.parent().is_some_and(|p| {
+        (!roots.local_app_data.as_os_str().is_empty() && norm(p) == norm(&roots.local_app_data))
+            || (!roots.app_data.as_os_str().is_empty() && norm(p) == norm(&roots.app_data))
+    });
+    if !direct {
+        return Err(format!("{} is not directly inside an AppData folder", dir.display()));
+    }
+    let leaf = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if leaf.is_empty() || FORBIDDEN_LEAVES.iter().any(|f| f.eq_ignore_ascii_case(leaf)) {
+        return Err(format!("{} is a folder that is never cleaned", dir.display()));
+    }
+    common(dir, roots)
+}
+
 /// Checks a folder inside a Recycle Bin (`<drive>:\$Recycle.Bin\<sid>`).
 pub fn check_recycle_target(dir: &Path, roots: &Roots) -> Result<(), String> {
     let is_bin_child = dir.parent().and_then(|p| p.file_name()).map(|n| n.to_str().map(|s| s.eq_ignore_ascii_case("$Recycle.Bin")).unwrap_or(false)).unwrap_or(false);
