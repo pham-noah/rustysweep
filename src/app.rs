@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -226,6 +227,16 @@ pub struct Sweep {
     feedback_note: Option<String>,
     /// The update log shown once after the app is updated, or from Settings.
     whats_new: Option<String>,
+    list_scroll: ScrollHandle,
+    whats_new_scroll: ScrollHandle,
+    large_scroll: ScrollHandle,
+    procs_scroll: ScrollHandle,
+    settings_scroll: ScrollHandle,
+    startup_scroll: ScrollHandle,
+    usage_live_scroll: ScrollHandle,
+    usage_scroll: ScrollHandle,
+    usage_biggest_scroll: ScrollHandle,
+    usage_types_scroll: ScrollHandle,
 }
 
 pub fn run(theme_arg: Option<String>, lang_arg: Option<String>) {
@@ -839,6 +850,16 @@ impl Sweep {
             export_note: None,
             feedback_note: None,
             whats_new: None,
+            list_scroll: ScrollHandle::new(),
+            whats_new_scroll: ScrollHandle::new(),
+            large_scroll: ScrollHandle::new(),
+            procs_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
+            startup_scroll: ScrollHandle::new(),
+            usage_live_scroll: ScrollHandle::new(),
+            usage_scroll: ScrollHandle::new(),
+            usage_biggest_scroll: ScrollHandle::new(),
+            usage_types_scroll: ScrollHandle::new(),
         };
         let prev = this.settings.last_version.clone();
         if let Some(prev) = prev
@@ -2389,7 +2410,7 @@ impl Sweep {
         // first look at a machine: shaped placeholder rows in the card the list will take
         if self.scan.is_none() {
             let rows = skeleton_rows(p, z, 6);
-            return Self::list_card(p, z, rows);
+            return Self::list_card(p, z, rows, &self.list_scroll);
         }
         let visible = self.visible();
         if visible.is_empty() {
@@ -2612,11 +2633,11 @@ impl Sweep {
             );
         }
 
-        Self::list_card(p, z, rows)
+        Self::list_card(p, z, rows, &self.list_scroll)
     }
 
     /// The card the rows sit in, shared by the real list and the placeholder rows.
-    fn list_card(p: Palette, z: f32, rows: Vec<AnyElement>) -> AnyElement {
+    fn list_card(p: Palette, z: f32, rows: Vec<AnyElement>, scroll: &ScrollHandle) -> AnyElement {
         v_flex()
             .flex_1()
             .min_h(px(0.))
@@ -2635,8 +2656,10 @@ impl Sweep {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
-                    .child(v_flex().w_full().gap(px(6.0)).px(px(10.0)).pt(px(10.0)).pb(px(20.0)).children(rows)),
+                    .track_scroll(scroll)
+                    .child(v_flex().w_full().gap(px(6.0)).px(px(10.0)).pr(px(12.0)).pt(px(10.0)).pb(px(20.0)).children(rows)),
             )
+            .child(Scrollbar::vertical(scroll).id("rs-list-scrollbar").mode(ScrollbarMode::Always))
             .child(Self::list_fade(p))
             .into_any_element()
     }
@@ -2812,7 +2835,27 @@ impl Render for Sweep {
                             .border_1()
                             .border_color(p.border)
                             .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(format!("{} {}", t("What's new in", "Yenilikler", "Neu in", "Novedades de", "새 소식"), rs_core::VERSION)))
-                            .child(div().id("rs-whats-new").flex_1().min_h(px(0.0)).overflow_y_scroll().text_size(px(12.0)).text_color(p.text_secondary).child(text))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .id("rs-whats-new")
+                                            .flex_1()
+                                            .min_h(px(0.0))
+                                            .w_full()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&self.whats_new_scroll)
+                                            .text_size(px(12.0))
+                                            .text_color(p.text_secondary)
+                                            .pr(px(12.0))
+                                            .child(text),
+                                    )
+                                    .child(Scrollbar::vertical(&self.whats_new_scroll).id("rs-whats-new-scrollbar").mode(ScrollbarMode::Always)),
+                            )
                             .child(button("rs-whats-new-close", t("Close", "Kapat", "Schließen", "Cerrar", "닫기"), Btn::Primary, None, true, 1.0, p, close)),
                     )
                     .into_any_element()

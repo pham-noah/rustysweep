@@ -2,6 +2,8 @@
 //! Task Manager writes. One card: count, note, then the list, each row led by the program's own
 //! icon so nobody has to guess what a name like "SecurityHealth" or "RtkAudUService" is.
 
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+
 use crate::app::*;
 
 impl Sweep {
@@ -185,9 +187,22 @@ impl Sweep {
             rows.push(stagger(p, idx, row));
         }
         card.child(
-            div().id("rs-startup").flex_1().min_h(px(0.0)).overflow_y_scroll().child(
-                v_flex().w_full().gap(px(4.0)).px(px(3.0)).py(px(8.0 * z)).children(rows),
-            ),
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .child(
+                    div()
+                        .id("rs-startup")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.startup_scroll)
+                        .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pr(px(12.0)).py(px(8.0 * z)).children(rows)),
+                )
+                .child(Scrollbar::vertical(&self.startup_scroll).id("rs-startup-scrollbar").mode(ScrollbarMode::Always)),
         )
         .child(Self::list_fade(p))
         .into_any_element()

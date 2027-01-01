@@ -3,6 +3,8 @@
 
 use std::f32::consts::{PI, TAU};
 
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+
 use crate::app::*;
 
 /// How long one drive walk may run before it stops and says so.
@@ -19,6 +21,7 @@ impl Sweep {
             self.remember_usage_filter(&text);
         }
         self.usage_id += 1;
+        self.usage_scroll.set_offset(point(px(0.0), px(0.0)));
         let id = self.usage_id;
         let progress = Arc::new(usage::Progress::default());
         let cancel = Arc::new(AtomicBool::new(false));
@@ -444,11 +447,21 @@ impl Sweep {
                         }
                         col = col.child(
                             div()
-                                .id("rs-usage-live")
+                                .relative()
                                 .flex_1()
                                 .min_h(px(0.0))
-                                .overflow_y_scroll()
-                                .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(16.0 * z)).children(rows)),
+                                .w_full()
+                                .child(
+                                    div()
+                                        .id("rs-usage-live")
+                                        .flex_1()
+                                        .min_h(px(0.0))
+                                        .w_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.usage_live_scroll)
+                                        .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pr(px(12.0)).pb(px(16.0 * z)).children(rows)),
+                                )
+                                .child(Scrollbar::vertical(&self.usage_live_scroll).id("rs-usage-live-scrollbar").mode(ScrollbarMode::Always)),
                         );
                     }
                     col.into_any_element()
@@ -755,18 +768,28 @@ impl Sweep {
                     } else {
                         left = left.child(
                             div()
-                                .id("rs-usage")
+                                .relative()
                                 .flex_1()
                                 .min_h(px(0.0))
-                                .overflow_y_scroll()
-                                .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pb(px(12.0 * z)).children(rows)),
+                                .w_full()
+                                .child(
+                                    div()
+                                        .id("rs-usage")
+                                        .flex_1()
+                                        .min_h(px(0.0))
+                                        .w_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.usage_scroll)
+                                        .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pr(px(12.0)).pb(px(12.0 * z)).children(rows)),
+                                )
+                                .child(Scrollbar::vertical(&self.usage_scroll).id("rs-usage-scrollbar").mode(ScrollbarMode::Always)),
                         );
                     }
                     // the folder list keeps the left side; the drive's biggest files and file types
                     // sit beside it so neither is squeezed by the window's height
                     let mut area = h_flex().flex_1().min_h(px(0.0)).w_full().items_stretch().gap(px(10.0 * z)).child(left);
                     if !u.biggest.is_empty() || !u.types.is_empty() {
-                        area = area.child(drive_panels(u, z, p, cx));
+                        area = area.child(drive_panels(u, z, p, cx, &self.usage_biggest_scroll, &self.usage_types_scroll));
                     }
                     col = col.child(area);
                     col.into_any_element()
@@ -795,7 +818,7 @@ fn growth_since(last: &usage::LastScan, name: &str, now: u64) -> Option<u64> {
 
 /// The drive at a glance, under the folder list: the largest files (a click shows one in
 /// Explorer) beside the file types taking the most room.
-fn drive_panels(u: &usage::Usage, z: f32, p: Palette, cx: &mut Context<Sweep>) -> AnyElement {
+fn drive_panels(u: &usage::Usage, z: f32, p: Palette, cx: &mut Context<Sweep>, biggest_scroll: &ScrollHandle, types_scroll: &ScrollHandle) -> AnyElement {
     let mut files: Vec<AnyElement> = Vec::new();
     for (i, (path, bytes)) in u.biggest.iter().enumerate() {
         let target = path.clone();
@@ -889,11 +912,21 @@ fn drive_panels(u: &usage::Usage, z: f32, p: Palette, cx: &mut Context<Sweep>) -
                 )))
                 .child(
                     div()
-                        .id("rs-usage-biggest")
+                        .relative()
                         .flex_1()
                         .min_h(px(0.0))
-                        .overflow_y_scroll()
-                        .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).children(files)),
+                        .w_full()
+                        .child(
+                            div()
+                                .id("rs-usage-biggest")
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .w_full()
+                                .overflow_y_scroll()
+                                .track_scroll(biggest_scroll)
+                                .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pr(px(12.0)).children(files)),
+                        )
+                        .child(Scrollbar::vertical(biggest_scroll).id("rs-usage-biggest-scrollbar").mode(ScrollbarMode::Always)),
                 ),
         )
         .child(
@@ -911,11 +944,21 @@ fn drive_panels(u: &usage::Usage, z: f32, p: Palette, cx: &mut Context<Sweep>) -
                 )))
                 .child(
                     div()
-                        .id("rs-usage-types")
+                        .relative()
                         .flex_1()
                         .min_h(px(0.0))
-                        .overflow_y_scroll()
-                        .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).children(kinds)),
+                        .w_full()
+                        .child(
+                            div()
+                                .id("rs-usage-types")
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .w_full()
+                                .overflow_y_scroll()
+                                .track_scroll(types_scroll)
+                                .child(v_flex().w_full().gap(px(4.0)).px(px(3.0)).pr(px(12.0)).children(kinds)),
+                        )
+                        .child(Scrollbar::vertical(types_scroll).id("rs-usage-types-scrollbar").mode(ScrollbarMode::Always)),
                 ),
         )
         .into_any_element()

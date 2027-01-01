@@ -1,6 +1,8 @@
 //! The Settings page: the accent colour, and the opt-in administrator fast scan for Usage.
 //! Every change saves to `%APPDATA%\rustysweep\settings.json` the moment it is made.
 
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+
 use crate::app::*;
 
 /// Accent colours offered: (name, hex). `None` follows the look file rustyfiles hands over.
@@ -632,7 +634,24 @@ impl Sweep {
             .flex_1()
             .min_h(px(0.0))
             .w_full()
-            .child(div().id("rs-settings").flex_1().min_h(px(0.0)).overflow_y_scroll().child(card))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(
+                        div()
+                            .id("rs-settings")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.settings_scroll)
+                            .child(card),
+                    )
+                    .child(Scrollbar::vertical(&self.settings_scroll).id("rs-settings-scrollbar").mode(ScrollbarMode::Always)),
+            )
             .into_any_element()
     }
 }
