@@ -211,6 +211,7 @@ fn derive_items(roots: &Roots, table: &[Rule], local: &Found, roaming: &Found, w
     chromium_items(&roots.app_data, roaming, &mut items, watch);
     firefox_items(local, roaming, &mut items, watch);
     webview_items(&roots.local_app_data, local, &mut items, watch);
+    launcher_items(roots, &mut items, watch);
     rule_items(roots, table, &mut items, watch);
     recycle_items(roots, &mut items, watch);
     items
@@ -758,6 +759,98 @@ fn webview_items(local_root: &Path, found: &Found, items: &mut Vec<Item>, watch:
             min_age_days: None,
             keep: Vec::new(),
         });
+    }
+}
+
+// ------------------------------------------------------------ Game launchers ----
+
+/// Cache folders of game launchers that embed a Chromium browser. Their embedded browser has no
+/// `Local State` file, so the Chromium finder misses it (#13); these folders are walked to a
+/// shallow depth and their caches are recognized by their layout only.
+fn launcher_items(roots: &Roots, items: &mut Vec<Item>, watch: &mut Watch) {
+    if roots.local_app_data.as_os_str().is_empty() {
+        return;
+    }
+    const LAUNCHERS: &[(&[&str], &str)] = &[
+        (&["Battle.net"], "Battle.net"),
+        (&["Electronic Arts", "EA Desktop"], "EA app"),
+        (&["Ubisoft Game Launcher"], "Ubisoft Connect"),
+        (&["Riot Games", "Riot Client"], "Riot Client"),
+        (&["GOG.com", "Galaxy"], "GOG Galaxy"),
+    ];
+    for (parts, title) in LAUNCHERS {
+        let mut base = roots.local_app_data.clone();
+        let mut found = true;
+        for part in *parts {
+            let Some(next) = child_dir(&base, part, watch) else {
+                found = false;
+                break;
+            };
+            base = next;
+        }
+        if !found {
+            continue;
+        }
+        let mut dirs = Vec::new();
+        launcher_cache_dirs(&base, 0, &mut dirs, watch);
+        if dirs.is_empty() {
+            continue;
+        }
+        let rel = base.strip_prefix(&roots.local_app_data).unwrap_or(&base);
+        items.push(Item {
+            id: format!("launcher:{}", slug(&rel.to_string_lossy())),
+            title: (*title).to_string(),
+            group: Group::Apps,
+            dirs,
+            checked: true,
+            markers: Vec::new(),
+            min_age_days: None,
+            keep: Vec::new(),
+        });
+    }
+}
+
+/// How far below a launcher folder its embedded browser caches are looked for (#13).
+const LAUNCHER_DEPTH: usize = 6;
+
+fn launcher_cache_dirs(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, watch: &mut Watch) {
+    if depth >= LAUNCHER_DEPTH {
+        return;
+    }
+    let Some(kids) = list(dir, watch) else {
+        watch.ok = false;
+        return;
+    };
+    // `Code Cache` or `GPUCache` beside the cache is the Chromium layout's own signal; an
+    // unrelated `Cache` folder does not have it and must not be offered (#13)
+    let sibling = kids.iter().any(|k| {
+        k.is_dir && (k.name.eq_ignore_ascii_case("Code Cache") || k.name.eq_ignore_ascii_case("GPUCache"))
+    });
+    let mut matched = Vec::new();
+    let mut descend = Vec::new();
+    for k in kids {
+        if !k.is_dir {
+            continue;
+        }
+        let p = dir.join(&k.name);
+        if platform::is_reparse(&p) {
+            continue;
+        }
+        let named_cache = k.name.eq_ignore_ascii_case("Cache")
+            || k.name.eq_ignore_ascii_case("Code Cache")
+            || k.name.eq_ignore_ascii_case("GPUCache");
+        let cache_data = named_cache
+            && k.name.eq_ignore_ascii_case("Cache")
+            && list(&p, watch).is_some_and(|c| c.iter().any(|x| x.is_dir && x.name.eq_ignore_ascii_case("Cache_Data")));
+        if named_cache && (sibling || cache_data) {
+            matched.push(p);
+        } else {
+            descend.push(p);
+        }
+    }
+    out.extend(matched);
+    for p in descend {
+        launcher_cache_dirs(&p, depth + 1, out, watch);
     }
 }
 

@@ -177,6 +177,32 @@ fn a_webview2_folder_is_found_and_only_its_caches_are_targets() {
 }
 
 #[test]
+fn game_launcher_browser_caches_are_found_by_layout() {
+    let f = Fixture::new("launcher");
+    let bnet = "LocalAppData/Battle.net";
+    f.put(&format!("{bnet}/Cache/Cache_Data/data"), &[1u8; 100]);
+    f.put(&format!("{bnet}/Code Cache/js/x"), &[2u8; 50]);
+    f.put(&format!("{bnet}/Weird/Cache/important.dat"), b"keep");
+    // a launcher folder without browser caches produces no item
+    f.put("LocalAppData/GOG.com/Galaxy/settings.dat", b"x");
+    let roots = f.roots();
+    let items = discover::discover(&roots, &[]);
+    let launchers: Vec<&Item> = items.iter().filter(|i| i.id.starts_with("launcher:")).collect();
+    assert_eq!(launchers.len(), 1, "{:?}", launchers.iter().map(|i| &i.id).collect::<Vec<_>>());
+    let item = launchers[0];
+    assert_eq!(item.id, "launcher:battle-net");
+    assert_eq!(item.title, "Battle.net");
+    assert_eq!(item.group, Group::Apps);
+    assert!(item.checked);
+    let mut dirs: Vec<String> = item.dirs.iter().map(|d| safety::norm(d)).collect();
+    dirs.sort();
+    let mut want = vec![safety::norm(&f.path(&format!("{bnet}/Cache"))), safety::norm(&f.path(&format!("{bnet}/Code Cache")))];
+    want.sort();
+    assert_eq!(dirs, want);
+    assert!(!item.dirs.iter().any(|d| safety::norm(d).ends_with("weird\\cache")));
+}
+
+#[test]
 fn firefox_profiles_are_found_and_a_held_parent_lock_means_it_is_running() {
     let f = Fixture::new("firefox");
     let prof_local = "LocalAppData/Mozilla/Firefox/Profiles/abc123.default-release";
